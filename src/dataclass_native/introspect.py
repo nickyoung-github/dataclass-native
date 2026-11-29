@@ -8,6 +8,7 @@ of @native classes are called, which in strict mode needs the binding being gene
 import datetime as dt
 import sys
 import typing
+import uuid
 from collections import abc
 from collections.abc import Iterable, Iterator
 from dataclasses import MISSING, Field, fields, is_dataclass
@@ -31,6 +32,7 @@ _SCALARS: dict[type, s.Type] = {
     dt.time: s.Time(),
     dt.datetime: s.DateTime(),
     dt.timedelta: s.TimeDelta(),
+    uuid.UUID: s.Uuid(),
 }
 
 # Containers which are, or may be, mutable: unsupported, with the immutable type to use instead
@@ -525,6 +527,7 @@ def _tag(t: s.Type) -> str | None:
             | s.Time()
             | s.DateTime()
             | s.TimeDelta()
+            | s.Uuid()
         ):
             return type(t).__name__.lower()
         case s.EnumRef(cls=cls):

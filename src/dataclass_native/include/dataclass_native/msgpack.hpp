@@ -672,6 +672,34 @@ namespace dataclass_native::msgpack
             }
         };
 
+        // As its 16 bytes
+        template <>
+        struct Codec<Uuid>
+        {
+            static constexpr Kind kind = Kind::Bin;
+            static constexpr bool shares = false;
+
+            static constexpr std::string_view tag()
+            {
+                return "uuid";
+            }
+
+            static void write(Writer& writer, const Uuid& value)
+            {
+                writer.bin(value.bytes);
+            }
+
+            static Uuid read(Reader& reader)
+            {
+                const auto bytes = reader.bin();
+                Uuid value;
+                if (bytes.size() != value.bytes.size())
+                    throw Mismatch{};
+                std::copy(bytes.begin(), bytes.end(), value.bytes.begin());
+                return value;
+            }
+        };
+
         // As days since 1970-01-01
         template <>
         struct Codec<Date>

@@ -35,6 +35,14 @@ namespace dataclass_native
         friend auto operator<=>(const TimeOfDay&, const TimeOfDay&) = default;
     };
 
+    // uuid.UUID: its 16 bytes, in the order in which it is written as text, which is that it is ordered by
+    struct Uuid
+    {
+        std::array<std::uint8_t, 16> bytes{};
+
+        friend auto operator<=>(const Uuid&, const Uuid&) = default;
+    };
+
     // Shared[T]: an immutable value, shared rather than copied, and compared by value (as Rust's Arc<T>).
     // Only a default-constructed or moved-from Shared is empty.
     template <class T>

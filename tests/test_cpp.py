@@ -275,7 +275,7 @@ def test_cli_writes_only_changes(tmp_path, capsys):
         main(["generate", "cpp", "--package", "schemas", "--out", str(tmp_path)]) == 0
     )
     written = capsys.readouterr().out.split()
-    assert len(written) == 7
+    assert len(written) == 8
 
     assert (
         main(["generate", "cpp", "--package", "schemas", "--out", str(tmp_path)]) == 0
@@ -585,6 +585,7 @@ _ARROW_PROGRAM = """
 
 #include "schemas/arrays.hpp"
 #include "schemas/kinds.hpp"
+#include "schemas/scalars.hpp"
 #include "schemas/sub/inner.hpp"
 #include "schemas/trades.hpp"
 
@@ -698,6 +699,21 @@ int main()
     {
     }
 
+    // UUIDs, which are ordered by their bytes
+    const dataclass_native::Uuid low{{{0, 1}}};
+    const dataclass_native::Uuid high{{{0x80}}};
+    scalars::Identified identified{.id = low, .parent = high};
+    identified.others = {high, low};
+    identified.seen = {high, low};
+    identified.names = {{high, "high"}, {low, "low"}};
+    identified.either = high;
+    identified.tagged = low;
+    assert(low < high && *identified.seen.begin() == low && identified.known.bytes[0] == 0x12);
+    const auto read_identified = round_trip<scalars::Identified>({identified, scalars::Identified{}}, 0);
+    assert(read_identified[0].names.at(high) == "high" && !read_identified[1].parent);
+    const auto identified_packed = dataclass_native::msgpack::to_msgpack(identified);
+    assert(dataclass_native::msgpack::from_msgpack<scalars::Identified>(identified_packed) == identified);
+
     std::cout << "ok" << std::endl;
     return 0;
 }
@@ -707,7 +723,7 @@ int main()
 @needs_compiler
 def test_arrow_in_cpp_alone(tmp_path):
     """Objects are held in Arrow tables, and read from them, with no Arrow library"""
-    modules = [*SCHEMA_MODULES, "schemas.kinds", "schemas.arrays"]
+    modules = [*SCHEMA_MODULES, "schemas.kinds", "schemas.arrays", "schemas.scalars"]
     headers = cpp.generate(build_schema(modules))
     assert _run(tmp_path, headers, _ARROW_PROGRAM).strip() == "ok"
 

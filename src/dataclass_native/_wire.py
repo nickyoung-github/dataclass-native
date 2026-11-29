@@ -10,6 +10,7 @@ import datetime as dt
 import math
 import struct
 import sys
+import uuid
 from collections.abc import Callable, Mapping
 from typing import Any, overload
 from weakref import WeakKeyDictionary
@@ -431,6 +432,9 @@ def _encoder(t: s.Type) -> _Encode:
         case s.Bytes():
             return _exactly(bytes, m.pack_bin)
 
+        case s.Uuid():
+            return _exactly(uuid.UUID, lambda out, value: m.pack_bin(out, value.bytes))
+
         case s.Date():
             return _exactly(
                 dt.date,
@@ -639,6 +643,10 @@ def _decoder(t: s.Type) -> _Decode:
 
         case s.Bytes():
             return _of(bytes)
+
+        case s.Uuid():
+            # Which raises ValueError unless there are 16
+            return _of(bytes, lambda octets: uuid.UUID(bytes=octets))
 
         case s.Date():
             return _of(int, lambda days: dt.date.fromordinal(_EPOCH_DAY + days))

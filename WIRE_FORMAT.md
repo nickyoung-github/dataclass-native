@@ -20,6 +20,7 @@ the members of a union apart and to skip a field it does not know.
 | `datetime.date` | an integer: days since 1970-01-01 |
 | `datetime.time` | an integer: microseconds since midnight |
 | `datetime.timedelta` | an integer: microseconds |
+| `uuid.UUID` | binary: its 16 bytes |
 | `datetime.datetime` | msgpack's timestamp, extension type -1 |
 | an enum | a string: the member's name |
 | `X \| None` | `nil`, or `X` |
@@ -43,7 +44,7 @@ Details:
 - **Timestamps** are written in the shortest of msgpack's three forms (4, 8 or 12 bytes) which holds the instant.
   A datetime holds microseconds, so the nanoseconds written are a multiple of 1000.
 - **Order.** Numbers, dates and times ascend by value; strings by code point, which is also the order of their
-  UTF-8 bytes; binary by byte; enums by the integer value of their members, not by name. This is the order in which
+  UTF-8 bytes; binary and UUIDs by byte; enums by the integer value of their members, not by name. This is the order in which
   C++'s `std::set` and `std::map` hold them.
 - **Enums** are written by name, so that their values may be renumbered.
 - **A struct's fields** are all written, including those which have their default value.
@@ -52,7 +53,7 @@ Details:
   `float` member only if not.
 - **A discriminated union's tags** are: for a class, its tag (by default `module.QualName`, or that given to
   `@native(tag=...)`); for an enum, `module.QualName`; and for the rest `bool`, `int`, `int8` ... `uint64`,
-  `float`, `float32`, `str`, `bytes`, `date`, `time`, `datetime` and `timedelta`.
+  `float`, `float32`, `str`, `bytes`, `date`, `time`, `datetime`, `timedelta` and `uuid`.
 
 For example, `Money(1.5, Currency.EUR)` is the 30 bytes:
 

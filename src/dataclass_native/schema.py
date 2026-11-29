@@ -4,6 +4,7 @@ generates code. Built by dataclass_native.introspect.
 """
 
 import datetime as dt
+import uuid
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, fields, is_dataclass
@@ -68,6 +69,11 @@ class DateTime:
 @dataclass(frozen=True)
 class TimeDelta:
     pass
+
+
+@dataclass(frozen=True)
+class Uuid:
+    """uuid.UUID: its 16 bytes"""
 
 
 @dataclass(frozen=True)
@@ -160,7 +166,9 @@ class Indirect:
     target: StructRef
 
 
-type Scalar = Bool | Int | Float | Str | Bytes | Date | Time | DateTime | TimeDelta
+type Scalar = (
+    Bool | Int | Float | Str | Bytes | Date | Time | DateTime | TimeDelta | Uuid
+)
 type Type = (
     Scalar
     | EnumRef
@@ -176,7 +184,7 @@ type Type = (
     | Indirect
 )
 
-SCALARS = (Bool, Int, Float, Str, Bytes, Date, Time, DateTime, TimeDelta)
+SCALARS = (Bool, Int, Float, Str, Bytes, Date, Time, DateTime, TimeDelta, Uuid)
 
 
 class _NoDefault:
@@ -299,7 +307,7 @@ def wire_kind(t: Type) -> tuple[str, ...]:
             return ("float",)
         case Str() | EnumRef():
             return ("str",)
-        case Bytes() | Sequence(Int(bits=8, signed=False)):
+        case Bytes() | Sequence(Int(bits=8, signed=False)) | Uuid():
             # Bytes natively too: a std::vector of them
             return ("bin",)
         case DateTime():
@@ -338,6 +346,8 @@ def conforms(t: Type, value: Any, schema: "Schema | None" = None) -> bool:
             return type(value) is dt.datetime and value.utcoffset() is not None
         case TimeDelta():
             return type(value) is dt.timedelta
+        case Uuid():
+            return type(value) is uuid.UUID
         case EnumRef(cls=cls):
             return type(value) is cls
         case StructRef() | Shared(target=StructRef()) | Indirect(target=StructRef()):

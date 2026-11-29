@@ -314,7 +314,14 @@ class _ModuleGenerator:
             case s.Str():
                 self.__std_includes.add("string")
                 return "std::string"
-            case s.Bytes() | s.Date() | s.Time() | s.DateTime() | s.TimeDelta():
+            case (
+                s.Bytes()
+                | s.Date()
+                | s.Time()
+                | s.DateTime()
+                | s.TimeDelta()
+                | s.Uuid()
+            ):
                 self.__runtime = True
                 name = "TimeOfDay" if isinstance(t, s.Time) else type(t).__name__
                 return f"{RUNTIME}::{name}"
@@ -380,6 +387,8 @@ class _ModuleGenerator:
                 return f"{self.type(t)}{{std::chrono::microseconds{{{micros}}}}}"
             case s.TimeDelta():
                 return f"{self.type(t)}{{{v // dt.timedelta(microseconds=1)}}}"
+            case s.Uuid():
+                return f"{self.type(t)}{{{{{{{', '.join(f'0x{b:02x}' for b in v.bytes)}}}}}}}"
             case s.EnumRef():
                 return f"{self.type(t)}::{identifier(v.name)}"
             case s.StructRef():

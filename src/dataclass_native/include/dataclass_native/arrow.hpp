@@ -546,6 +546,27 @@ namespace dataclass_native::arrow
             }
         };
 
+        // A UUID: its 16 bytes, named as Arrow's arrow.uuid
+        template <>
+        struct Column<Uuid> : Fixed<Uuid>
+        {
+            static constexpr const char* format = "w:16";
+
+            static void discover(const Uuid&, Writer&)
+            {
+            }
+
+            void append(const Uuid& value, Writer&)
+            {
+                put(value);
+            }
+
+            static ArrowSchema schema(std::string_view name, std::int64_t flags = ARROW_FLAG_NULLABLE)
+            {
+                return make_schema(format, name, {}, flags, metadata("ARROW:extension:name", "arrow.uuid"));
+            }
+        };
+
         // A date or time, held as a number of the unit which its format names
         template <class T, class P>
         struct Temporal : Fixed<P>
@@ -1319,6 +1340,22 @@ namespace dataclass_native::arrow
             {
                 const std::string_view bytes = text.get(index);
                 return {bytes.begin(), bytes.end()};
+            }
+        };
+
+        // Whether or not the column is named as arrow.uuid
+        template <>
+        struct View<Uuid> : Slots
+        {
+            View(const ArrowSchema& schema, const ArrowArray& array) : Slots{&checked(schema, array, 2, 0)}
+            {
+                if (!has_format(schema, Column<Uuid>::format))
+                    unsupported();
+            }
+
+            Uuid get(std::int64_t index, Reader&) const
+            {
+                return value_at<Uuid>(*array, 1, array->offset + index);
             }
         };
 

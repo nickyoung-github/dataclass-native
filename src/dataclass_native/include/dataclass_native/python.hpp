@@ -4,6 +4,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <utility>
 
@@ -26,6 +27,19 @@ namespace dataclass_native::python
     {
         static PyDateTime_CAPI* api = static_cast<PyDateTime_CAPI*>(PyCapsule_Import(PyDateTime_CAPSULE_NAME, 0));
         return api;
+    }
+
+    // uuid.UUID, or null with Python's error set
+    inline PyObject* uuid_type()
+    {
+        static PyObject* type = []
+        {
+            PyObject* module = PyImport_ImportModule("uuid");
+            PyObject* found = module ? PyObject_GetAttrString(module, "UUID") : nullptr;
+            Py_XDECREF(module);
+            return found;
+        }();
+        return type;
     }
 
     inline bool is_exactly(PyObject* o, PyTypeObject* type)
@@ -160,6 +174,45 @@ struct type_caster<dataclass_native::Bytes>
     {
         return PyBytes_FromStringAndSize(reinterpret_cast<const char*>(value.data()),
                                          static_cast<Py_ssize_t>(value.size()));
+    }
+};
+
+// uuid.UUID, exactly
+template <>
+struct type_caster<dataclass_native::Uuid>
+{
+    NB_TYPE_CASTER(dataclass_native::Uuid, const_name("uuid.UUID"))
+
+    bool from_python(handle src, uint32_t, cleanup_list*) noexcept
+    {
+        PyObject* type = dataclass_native::python::uuid_type();
+        if (!type || reinterpret_cast<PyObject*>(Py_TYPE(src.ptr())) != type)
+            return false;
+        PyObject* bytes = PyObject_GetAttrString(src.ptr(), "bytes");
+        const bool valid = bytes && PyBytes_Check(bytes) && PyBytes_GET_SIZE(bytes) == 16;
+        if (valid)
+            std::memcpy(value.bytes.data(), PyBytes_AS_STRING(bytes), 16);
+        else
+            PyErr_Clear();
+        Py_XDECREF(bytes);
+        return valid;
+    }
+
+    static handle from_cpp(const Value& value, rv_policy, cleanup_list*) noexcept
+    {
+        PyObject* type = dataclass_native::python::uuid_type();
+        if (!type)
+            return {};
+        try
+        {
+            const bytes held(reinterpret_cast<const char*>(value.bytes.data()), value.bytes.size());
+            return handle(type)(arg("bytes") = held).release();
+        }
+        catch (python_error& error)
+        {
+            error.restore();
+            return {};
+        }
     }
 };
 

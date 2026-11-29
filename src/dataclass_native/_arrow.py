@@ -9,6 +9,7 @@ themselves. pyarrow is needed only to call any of these.
 
 import datetime as dt
 import struct
+import uuid
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -146,8 +147,9 @@ def write(values: Iterable[Any], cls: type | None = None) -> ArrowTables:
     values = list(values)
     cls = _class(values, cls)
     codec = _codec(cls)
+    codecs = {c.tag: c for c in (codec, *map(_codec, codec.shared))}
     # Before any is written, as a class may not have one
-    schemas = {c.tag: c.schema(pa) for c in (codec, *map(_codec, codec.shared))}
+    schemas = {tag: c.schema(pa) for tag, c in codecs.items()}
 
     writer = _Writer({_codec(c).tag: [] for c in codec.shared})
     rows = []
@@ -157,12 +159,15 @@ def write(values: Iterable[Any], cls: type | None = None) -> ArrowTables:
         except _Invalid:
             raise TypeError(f"{value!r} is not a {cls.__qualname__}") from None
 
+    def table(tag: str, rows: list[Any]) -> Any:
+        # Made as its extension types are stored: pyarrow makes no others from Python's values, within a container
+        stored = codecs[tag].schema(_Stored(pa))
+        made = pa.Table.from_pylist(rows, schema=stored)
+        return made if stored.equals(schemas[tag]) else made.cast(schemas[tag])
+
     return ArrowTables(
-        pa.Table.from_pylist(rows, schema=schemas[codec.tag]),
-        {
-            tag: pa.Table.from_pylist(shared, schema=schemas[tag])
-            for tag, shared in writer.tables.items()
-        },
+        table(codec.tag, rows),
+        {tag: table(tag, shared) for tag, shared in writer.tables.items()},
     )
 
 
@@ -219,6 +224,19 @@ def _pyarrow() -> Any:
             "pyarrow is needed for Arrow and Parquet: install dataclass-native[arrow]"
         ) from None
     return pyarrow
+
+
+class _Stored:
+    """pyarrow, but for its extension types being those they are stored as"""
+
+    def __init__(self, pa: Any):
+        self.__pa = pa
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.__pa, name)
+
+    def uuid(self) -> Any:
+        return self.__pa.binary(16)
 
 
 def _parquet() -> Any:
@@ -386,6 +404,8 @@ def _type(t: s.Type, pa: Any, within: tuple[type, ...]) -> Any:
             return pa.timestamp("us", tz="UTC")
         case s.TimeDelta():
             return pa.duration("us")
+        case s.Uuid():
+            return pa.uuid()
         case s.EnumRef():
             return pa.dictionary(pa.int32(), pa.string())
         case s.Optional(inner):
@@ -464,6 +484,9 @@ def _plain(t: s.Type) -> _Plain:
         return share
 
     match t:
+        case s.Uuid():
+            return lambda value, writer: _exactly(uuid.UUID)(value, writer).bytes
+
         case (
             s.Bool()
             | s.Int()
@@ -646,6 +669,18 @@ def _object(t: s.Type) -> _Object:
             return _of(dt.time)
         case s.TimeDelta():
             return _of(dt.timedelta)
+
+        case s.Uuid():
+
+            def identifier(plain: Any, reader: _Reader) -> uuid.UUID:
+                # Its bytes, if the column is not named as Arrow's arrow.uuid
+                if type(plain) is bytes and len(plain) == 16:
+                    return uuid.UUID(bytes=plain)
+                if type(plain) is not uuid.UUID:
+                    raise _Invalid
+                return plain
+
+            return identifier
 
         case s.DateTime():
 

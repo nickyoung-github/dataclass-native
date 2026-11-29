@@ -71,6 +71,7 @@ it is wrong, not missing.
 | `datetime.time` (no tz) | `Time` | `dataclass_native::TimeOfDay` | |
 | `datetime.datetime` (aware) | `DateTime` | `dataclass_native::DateTime` (µs since the epoch, UTC) | |
 | `datetime.timedelta` | `TimeDelta` | `dataclass_native::TimeDelta` (µs) | |
+| `uuid.UUID` | `Uuid` | `dataclass_native::Uuid` (its 16 bytes) | `[u8; 16]` |
 | `Enum` | `EnumRef` | `enum class` | `enum` |
 | `@native` class | `StructRef` | `struct` | `struct` |
 | `X \| None` | `Optional` | `std::optional<X>` | `Option<X>` |
@@ -318,7 +319,7 @@ what an object is made from, before the native class checks it.
    it writes: not that the two write the same.
 8. More types, each in every layer: the schema, C++, msgpack and Arrow. To revisit:
    - `Decimal`, as Arrow's `decimal128`, its scale declared on the field.
-   - `UUID`, as 16 bytes.
+   - **Done:** `UUID`, as 16 bytes. A plain union cannot hold both one and `bytes`, as both are written as binary.
    - A datetime with no timezone, as distinct from the instant a `datetime` is now.
    - **Done:** arrays of numbers which are not copied when read, e.g. a curve as a numpy array of the C++
      storage, of any known number of dimensions. To come, if wanted: arrays within containers.
