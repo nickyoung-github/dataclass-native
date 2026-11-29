@@ -28,8 +28,6 @@ MODULES = [
     "schemas.scalars",
     "schemas.mutable",
 ]
-# What an extension in Rust is yet to do, so the test of it is not run: Arrow
-TO_COME = ["test_arrow.py::test_bound_objects_are_held_natively"]
 # What serde reads otherwise than Python and C++ do, of JSON which none of them writes: -0, which is not an int
 # to it, and is the float -0.0, and a key which is a number with spaces about it
 OTHERWISE = [
@@ -49,6 +47,10 @@ edition = "2021"
 [lib]
 name = "_native"
 crate-type = ["cdylib"]
+
+# Which the classes of the extension are held in Arrow with: else Python holds them
+[features]
+arrow = ["dataclass_native/arrow"]
 
 [dependencies]
 pyo3 = "0.30"
@@ -193,7 +195,7 @@ def built(sources) -> Path:
         _MANIFEST.format(runtime=rust_dir().as_posix()), encoding="utf-8"
     )
     result = subprocess.run(
-        ["cargo", "build", "--quiet"],
+        ["cargo", "build", "--quiet", "--features", "arrow"],
         cwd=crate,
         # An extension is not linked with Python, which the interpreter loading it is
         env=os.environ
@@ -235,7 +237,7 @@ def test_runtime_with_the_extension(built, mode):
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "--no-cov", "-p", "no:cacheprovider"]
         + [f"tests/{file}" for file in files]
-        + [f"--deselect=tests/{test}" for test in TO_COME + OTHERWISE]
+        + [f"--deselect=tests/{test}" for test in OTHERWISE]
         # Not prepending tests to the path, where the schemas have no extension
         + ["--import-mode=importlib", "-o", f"pythonpath={built.as_posix()}"],
         cwd=TESTS.parent,

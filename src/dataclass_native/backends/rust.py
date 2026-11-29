@@ -14,10 +14,11 @@ import math
 from typing import Any
 
 from .. import schema as s
+from .._arrow import _member_names
 from .._wire import _reaches
 from ..introspect import _tag
 from ..schema import SchemaError
-from .cpp import in_json
+from .cpp import in_arrow, in_json, shared_structs
 
 RUNTIME = "dataclass_native"
 
@@ -499,6 +500,8 @@ class _ModuleGenerator:
         # The enums which unions are, in the order met: by name, their source
         self.__unions: dict[str, str] = {}
         self.unions: dict[str, tuple[list[str], tuple[s.Type, ...]]] = {}
+        # Whether the struct whose fields are being typed may be held in Arrow
+        self.__arrow = False
         """Of each, what its members are named and what they are: once generate() has been called"""
 
     def generate(self) -> str:
@@ -546,16 +549,26 @@ class _ModuleGenerator:
             f"            _ => Err({WIRE}::Fault::Mismatch),\n"
             "        }\n"
             "    }\n"
-            "}\n\n" + _json_enum(enum, name)
+            "}\n\n"
+            + _json_enum(enum, name)
+            + "\n"
+            + f"{RUNTIME}::arrow_enum!({name} {{ "
+            + ", ".join(f"{member} = {text}" for member, text in names)
+            + " });\n"
         )
 
     def __struct(self, struct: s.Struct) -> str:
         name = identifier(struct.name)
-        fields, defaults = [], []
-        for f in struct.fields:
+        # Not if it, or a struct it may share, holds itself: nor then are the unions of its fields
+        self.__arrow = in_arrow(self.__schema, struct)
+        fields, defaults, columns = [], [], []
+        for index, f in enumerate(struct.fields):
             where = f"{struct.name}.{f.name}"
             typ = self.type(f.type, _pascal(struct.name) + _pascal(f.name))
             fields.append(f"    pub {identifier(f.name)}: {typ},\n")
+            columns.append(
+                f"    {index}: {identifier(f.name)}: {typ} = {_string(f.name)}, {_bool(f.has_default)};\n"
+            )
             value = (
                 self.value(
                     f.type, f.default, where, _pascal(struct.name) + _pascal(f.name)
@@ -631,6 +644,18 @@ class _ModuleGenerator:
                 if in_json(self.__schema, struct.ref)
                 else ""
             )
+            + (self.__arrow_struct(struct, name, columns) if self.__arrow else "")
+        )
+
+    def __arrow_struct(self, struct: s.Struct, name: str, columns: list[str]) -> str:
+        """How a struct is held in Arrow: as the crate's macro makes of its fields, and of the classes it may share"""
+        shared = shared_structs(self.__schema, struct.ref, [], set())
+        return (
+            f"\n{RUNTIME}::arrow_struct!(\n"
+            f"    {name}, {_string(struct.tag)}, {_bool(_reaches(struct.ref, set()))}, "
+            f"[{', '.join(self.__path(ref.module, ref.name) for ref in shared)}], {{\n"
+            f"{''.join(columns)}"
+            "}\n);\n"
         )
 
     def __path(self, module: str, name: str) -> str:
@@ -722,8 +747,25 @@ class _ModuleGenerator:
                     if in_json(self.__schema, t)
                     else ""
                 )
+                + (
+                    self.__arrow_union(t, members, name, variants)
+                    if self.__arrow
+                    else ""
+                )
             )
         return name
+
+    def __arrow_union(
+        self, t: s.Union, members: tuple[s.Type, ...], name: str, variants: list[str]
+    ) -> str:
+        """How a union is held in Arrow: a field for each member, by the name which Arrow has for it"""
+        columns = "".join(
+            f"    {index}: {variant}({self.type(member, name + variant)}) = {_string(field)};\n"
+            for index, (variant, member, field) in enumerate(
+                zip(variants, members, _member_names(members), strict=True)
+            )
+        )
+        return f"\n{RUNTIME}::arrow_union!({name}, {_bool(_reaches(t, set()))}, {{\n{columns}}});\n"
 
     def value(self, t: s.Type, v: Any, where: str, union: str) -> str:
         """A Rust expression of type t, for the Python value v"""

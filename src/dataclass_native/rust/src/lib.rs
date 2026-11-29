@@ -5,6 +5,8 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+#[cfg(feature = "arrow")]
+pub mod arrow;
 #[cfg(feature = "python")]
 mod fields;
 #[cfg(feature = "json")]
@@ -23,6 +25,26 @@ macro_rules! json {
 #[macro_export]
 macro_rules! json {
     ($($items:tt)*) => {};
+}
+
+/// What the generated code says of Arrow, of each struct, enum and union: which is nothing without the feature
+/// arrow, as it is the feature which has Arrow
+#[cfg(not(feature = "arrow"))]
+#[macro_export]
+macro_rules! arrow_struct {
+    ($($said:tt)*) => {};
+}
+
+#[cfg(not(feature = "arrow"))]
+#[macro_export]
+macro_rules! arrow_enum {
+    ($($said:tt)*) => {};
+}
+
+#[cfg(not(feature = "arrow"))]
+#[macro_export]
+macro_rules! arrow_union {
+    ($($said:tt)*) => {};
 }
 
 /// The days since 1970-01-01 of a date, and the year, month and day of that many

@@ -1,8 +1,9 @@
 # dataclass-native: Arrow and Parquet layout
 
 How objects of a `@native` class are held in [Arrow](https://arrow.apache.org/docs/format/Columnar.html) tables,
-and in the Parquet files of those tables. There are two implementations, in Python and in C++. The Python one
-is the reference: where this document and it disagree, one of them has a bug.
+and in the Parquet files of those tables. There are three implementations, in Python, in C++ and in Rust. The
+Python one is the reference: where this document and it disagree, one of them has a bug. What is asked of them is
+that each reads the tables which any of them makes.
 
 The objects of a class are a table: a row for each object, and a column for each field. A reader is given the class
 it is to read.
@@ -121,6 +122,17 @@ library imports and exports without copying. It needs no Arrow library itself.
   the Python implementation allows, such as an enum's names which are not in a dictionary of `int32`, or a large
   list: from Python, such tables are read by the Python implementation instead.
 - It does not check that the tables it is given are valid Arrow.
+
+## In Rust
+
+The crate's `arrow`, with its feature of that name, builds and reads the tables as the arrays of
+[arrow-rs](https://github.com/apache/arrow-rs): so they are what the rest of Rust's Arrow takes, as its Parquet.
+
+- What it builds is as above, with every member's name in an enum's dictionary, in the order of the members, as
+  C++ builds.
+- It reads what C++ reads, and not the variations which the Python implementation allows: from Python, such
+  tables are read by the Python implementation instead.
+- With Python it exchanges them as the Arrow PyCapsule interface has them, without copying.
 
 ## Not decided
 
