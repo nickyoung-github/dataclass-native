@@ -75,7 +75,11 @@ def _measure(root: str, python_descriptors: bool) -> dict[str, float]:
     if python_descriptors:
         # As an extension built before it had its own: so before any class is bound to it
         for module in ("common", "trades", "mutable", "arrays"):
-            extension = import_module(f"schemas._{module}_native")
+            try:
+                extension = import_module(f"schemas._{module}_native")
+            except ImportError:
+                # Of Rust, which has one extension for them all
+                extension = getattr(import_module("schemas._native"), module)
             delattr(extension, "__fields__")
             delattr(extension, "__maker__")
     names: dict = {"ORDERS": ORDERS}
@@ -124,11 +128,13 @@ def main():
     from dataclass_native import ENV_VAR, Mode
 
     # Each in a process of its own, as a process has one mode
+    rust = _rust()
     configurations = {
         "`pure`": (Mode.PURE, TESTS, ""),
         "C++": (Mode.STRICT, BUILD / "src", ""),
+        "Rust": (Mode.STRICT, rust, ""),
         "C++, Python's descriptors": (Mode.STRICT, BUILD / "src", "python"),
-        "Rust": (Mode.STRICT, _rust(), ""),
+        "Rust, Python's descriptors": (Mode.STRICT, rust, "python"),
     }
     times = {}
     for name, (mode, root, descriptors) in configurations.items():

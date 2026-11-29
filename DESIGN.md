@@ -256,8 +256,13 @@ the structs, by [pyo3](https://pyo3.rs), as nanobind does in those of C++.
 - pyo3 says an int which is too great for its field is an `OverflowError`: the runtime makes of it the
   `TypeError` which any value a field cannot be is.
 
-Not yet in Rust, so done by Python for what is held in it: msgpack, JSON and Arrow. Nor are the descriptors of
-fields which C++ has, so a field is read and set by way of Python.
+- The extension has the `__fields__` and `__maker__` which one of C++ has, in each of its modules, so a field
+  is read and set, and an object made, without Python: by the crate's `Field`, which the generated code gives
+  what reads and writes the field of a struct. A type says how it is made as Python itself is to have it, and
+  taken from that, with what the field is told: an enum by its members, a frozen struct by its class, and a
+  tuple or a frozenset of what is as Python has it. The rest, Python's converters do, as for C++.
+
+Not yet in Rust, so done by Python for what is held in it: msgpack, JSON and Arrow.
 
 ## Python runtime
 
@@ -418,8 +423,9 @@ what an object is made from, before the native class checks it.
    and their defaults, generated as modules which cargo compiles, with a crate of the types they use which
    depends on nothing; and Python's objects stored in the structs, as they are in those of C++, by an extension
    generated for pyo3, with arrays which share their numbers with numpy; and functions written in Rust,
-   called as those of C++ are. To come: msgpack, JSON and Arrow in Rust, which Python does until then; the
-   descriptors of fields which C++ has; and an example built with maturin.
+   called as those of C++ are, and fields read and set by descriptors of the extension's own, as those of
+   C++ are. To come: msgpack, JSON and Arrow in Rust, which Python does until then; and an example built
+   with maturin.
 6. **Done:** classes which are not frozen, whose fields may be set, held by reference, and whose arrays may be
    written to. To come: lists.
 7. JSON. The aim is that pydantic's `TypeAdapter` reads what this writes, and this reads what it writes: not that

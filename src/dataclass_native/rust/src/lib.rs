@@ -6,6 +6,8 @@ use std::fmt;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 #[cfg(feature = "python")]
+mod fields;
+#[cfg(feature = "python")]
 pub mod python;
 
 /// bytes, and a tuple of UInt8: a type of its own, as Python has it as one

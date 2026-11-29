@@ -9,6 +9,7 @@ from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
 import pytest
+from test_bindings import _AS_DESCRIBED, _DESCRIPTORS, _run
 
 from dataclass_native import ENV_VAR, Mode, rust_dir
 from dataclass_native.backends import pyo3
@@ -122,6 +123,19 @@ def test_classes(sources):
         """\
                 module.add_class::<schemas__sub__inner__Order>()?;
         """,
+        # What reads and sets each field without Python: where it is, if it is a struct which is not set
+        """\
+                fields.frozen::<crate::schemas::common::Money, _>("amount", |held| &held.amount, |held| &mut held.amount)?;
+        """,
+        """\
+                fields.within::<crate::schemas::trades::Cash, _>("money", |held| &held.money, |held| &mut held.money)?;
+        """,
+        """\
+                fields.changing::<crate::schemas::mutable::Customer, _>("name", |held| &held.name, |held| &mut held.name)?;
+        """,
+        """\
+                module.add("__maker__", maker(py)?)?;
+        """,
         # A struct which is a field is read where it is, if neither may be set
         """\
             fn get_money<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
@@ -234,15 +248,7 @@ def test_the_extension_holds_them(built):
         for cls in Money, Order, Customer, Path:
             print(type(vars(cls.__new__(cls)).get("__native__")).__module__)
     """
-    result = subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(script)],
-        env=os.environ | {ENV_VAR: Mode.MIXED, "PYTHONPATH": str(built)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout.split() == [
+    assert _run(built, Mode.MIXED, script).split() == [
         "schemas._native.common",
         "schemas._native.sub.inner",
         "schemas._native.mutable",
@@ -272,15 +278,25 @@ def test_functions(built):
             except (ValueError, TypeError) as e:
                 print(type(e).__name__, e)
     """
-    result = subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(script)],
-        env=os.environ | {ENV_VAR: Mode.STRICT, "PYTHONPATH": str(built)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    done, odd, great = result.stdout.splitlines()
+    done, odd, great = _run(built, Mode.STRICT, script).splitlines()
     assert (done, odd) == ("3.5 1.5 2", "ValueError 3 is odd")
     # Then what Python says of it, which is not the same everywhere
     assert great.startswith("TypeError incompatible function arguments: argument 1: ")
+
+
+@pytest.mark.parametrize(
+    ("before", "types"),
+    [
+        ("", "Field builtin_function_or_method"),
+        # As one built before it had them, which is used as it was
+        ("del extension.__fields__, extension.__maker__", "_Field function"),
+    ],
+)
+def test_fields(built, before, types):
+    """Each field of a bound class is a descriptor of the extension, and its objects are made by it: as of C++"""
+    script = _DESCRIPTORS.replace(
+        "import schemas._common_native as extension",
+        "from schemas._native import common as extension",
+    )
+    lines = _run(built, Mode.STRICT, script.format(before=before)).splitlines()
+    assert lines == [types, *_AS_DESCRIBED]
