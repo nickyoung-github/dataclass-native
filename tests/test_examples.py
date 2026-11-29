@@ -1,10 +1,12 @@
-"""The projects of examples: built with CMake, as scikit-build-core builds them, and their demos run in each mode"""
+"""The projects of examples: built with CMake, as scikit-build-core builds them, and their demos run in each mode. And
+that of Rust, built with cargo"""
 
 import os
 import re
 import shutil
 import subprocess
 import sys
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
 import pytest
@@ -28,7 +30,11 @@ def _demo(example: str, installed: Path) -> dict[Mode, list[str]]:
     # The example's package, with its extensions: as its wheel has them
     shutil.copytree(source / "src", installed, dirs_exist_ok=True)
     _cmake("--install", str(build), "--prefix", str(installed), *RELEASE)
+    return _modes(source, installed)
 
+
+def _modes(source: Path, installed: Path) -> dict[Mode, list[str]]:
+    """The lines which an example's demo prints in each mode, with its package where it is installed"""
     lines = {}
     for mode in Mode:
         result = subprocess.run(
@@ -60,6 +66,45 @@ def test_quickstart(tmp_path):
 def test_functions(tmp_path):
     lines = _demo("functions", tmp_path)
     # The C++ and the Python implementations agree
+    assert lines[Mode.STRICT] == lines[Mode.MIXED] == lines[Mode.PURE]
+    assert lines[Mode.STRICT][0] == "Total: 44.48"
+    assert lines[Mode.STRICT][2] == "Still sharing the customer: True"
+
+
+def test_functions_rust(tmp_path):
+    """The extension in Rust which maturin builds: built here by cargo, as maturin builds it"""
+    if shutil.which("cargo") is None:
+        pytest.skip("No cargo")
+    source = EXAMPLES / "functions-rust"
+    target = BUILD / "examples" / "functions-rust"
+    result = subprocess.run(
+        ["cargo", "build", "--quiet"],
+        cwd=source,
+        # As maturin says: which Python it is for, whose its build.rs generates the Rust with, and that it is an
+        # extension, so is not linked with Python
+        env=os.environ
+        | {
+            "PYO3_PYTHON": sys.executable,
+            "PYO3_BUILD_EXTENSION_MODULE": "1",
+            "CARGO_TARGET_DIR": str(target),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+    # The example's package, with its extension: as its wheel has them
+    shutil.copytree(source / "python", tmp_path, dirs_exist_ok=True)
+    (library,) = (
+        path
+        for name in ("lib_native.so", "lib_native.dylib", "_native.dll")
+        if (path := target / "debug" / name).is_file()
+    )
+    shutil.copyfile(library, tmp_path / "shop" / f"_native{EXTENSION_SUFFIXES[0]}")
+
+    lines = _modes(source, tmp_path)
+    # The Rust and the Python implementations agree: and with those of C++, of the example which that is of
     assert lines[Mode.STRICT] == lines[Mode.MIXED] == lines[Mode.PURE]
     assert lines[Mode.STRICT][0] == "Total: 44.48"
     assert lines[Mode.STRICT][2] == "Still sharing the customer: True"
@@ -136,3 +181,65 @@ def test_parquet(tmp_path):
     lines = read.stdout.splitlines()
     assert len(lines) == 3 and lines[0].startswith("Order(id=100, customer=Customer(")
     assert lines[2] == "The customer is still shared: True"
+
+
+def test_parquet_rust(tmp_path):
+    """The Rust program which writes Parquet: built by cargo, with the Parquet of arrow-rs"""
+    pytest.importorskip("pyarrow")
+    if shutil.which("cargo") is None:
+        pytest.skip("No cargo")
+    source = EXAMPLES / "parquet-rust"
+    python = {ENV_VAR: Mode.PURE, "PYTHONPATH": str(source / "python")}
+
+    def run(*arguments: str) -> list[str]:
+        result = subprocess.run(
+            ["cargo", "run", "--quiet", "--", *arguments],
+            cwd=source,
+            # Its build.rs generates the Rust of the schema with this Python: built where the tests build
+            env=os.environ
+            | {
+                "PYTHON": sys.executable,
+                "CARGO_TARGET_DIR": str(BUILD / "examples" / "parquet-rust"),
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        return result.stdout.splitlines()
+
+    same = ["Read them back the same: true", "The customer is still shared: true"]
+    orders = tmp_path / "orders"
+    assert run(str(orders))[1:] == same
+    assert sorted(
+        p.relative_to(orders).as_posix() for p in orders.rglob("*.parquet")
+    ) == [
+        "root.parquet",
+        "shared/shop.model.Customer.parquet",
+    ]
+
+    # And Python reads what Rust wrote
+    read = subprocess.run(
+        [sys.executable, str(source / "read.py"), str(orders)],
+        env=os.environ | python,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert read.returncode == 0, read.stderr
+    lines = read.stdout.splitlines()
+    assert len(lines) == 3 and lines[0].startswith("Order(id=100, customer=Customer(")
+    assert lines[2] == "The customer is still shared: True"
+
+    # And Rust what Python writes: here, of what it read
+    written = tmp_path / "written"
+    script = (
+        "import sys; from dataclass_native import from_parquet, to_parquet; from shop.model import Order; "
+        "to_parquet(from_parquet(Order, sys.argv[1]), sys.argv[2])"
+    )
+    subprocess.run(
+        [sys.executable, "-c", script, str(orders), str(written)],
+        env=os.environ | python,
+        check=True,
+    )
+    assert run(str(written), "read") == same

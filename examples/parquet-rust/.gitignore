@@ -1,0 +1,4 @@
+# Generated from python/shop, by build.rs
+/src/shop/
+/target/
+Cargo.lock

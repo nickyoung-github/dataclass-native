@@ -213,9 +213,11 @@ which has a `mod.rs` naming what is in it: so `mod pkg;` in a crate whose `src` 
 package. A type of another module is named by way of what both are within, as `super::common::Money`, so the
 modules may be anywhere in a crate.
 
-- The generated code uses the crate `dataclass_native`, which is in the Python package and depends on nothing,
-  but on pyo3 for its feature `python`:
-  `dataclass-native rust-dir` prints its directory, to depend on by path.
+- The generated code uses the crate `dataclass_native`, which depends on nothing but for its features: pyo3
+  for `python`, serde for `json` and arrow-rs for `arrow`. It is released to crates.io with the Python package,
+  at its version, as what is generated and the crate are of each other: the release is refused if the crate's
+  version is not the tag's. It is also in the Python package, where `dataclass-native rust-dir` prints, to
+  depend on by path.
 - Names are Python's: a struct's, its fields', an enum's and its members', so `Currency::USD`. One which is a
   keyword of Rust has `_` after it.
 - A struct has the defaults of its class, as its `Default`: a field which has none has that of its type, as in C++.
@@ -453,8 +455,9 @@ what an object is made from, before the native class checks it.
    depends on nothing; and Python's objects stored in the structs, as they are in those of C++, by an extension
    generated for pyo3, with arrays which share their numbers with numpy; and functions written in Rust,
    called as those of C++ are, and fields read and set by descriptors of the extension's own, as those of
-   C++ are; and msgpack, JSON by serde, and Arrow by arrow-rs. To come: Parquet from Rust alone, which
-   arrow-rs has; and an example built with maturin.
+   C++ are; and msgpack, JSON by serde, and Arrow by arrow-rs. Parquet from Rust alone needs arrow-rs's
+   `parquet`, which is not a dependency: the parquet-rust example uses it. The functions-rust example is an
+   extension built with maturin, whose `build.rs` generates the Rust when it is built.
 6. **Done:** classes which are not frozen, whose fields may be set, held by reference, and whose arrays may be
    written to. To come: lists.
 7. JSON. The aim is that pydantic's `TypeAdapter` reads what this writes, and this reads what it writes: not that

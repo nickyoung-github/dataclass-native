@@ -1,0 +1,8 @@
+# Generated from python/shop, by build.rs
+/src/shop/
+/src/shop_native.rs
+/target/
+Cargo.lock
+# The extension, where maturin develop puts it
+/python/shop/*.so
+/python/shop/*.pyd

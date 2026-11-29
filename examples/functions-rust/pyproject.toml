@@ -1,0 +1,18 @@
+[project]
+name = "shop"
+version = "0.1.0"
+requires-python = ">=3.13"
+dependencies = ["dataclass-native"]
+
+# maturin builds Cargo.toml's crate, and puts it into the wheel as shop._native, with the package of python/
+[build-system]
+requires = ["maturin>=1.9.4,<2", "dataclass-native"]
+build-backend = "maturin"
+
+[tool.maturin]
+python-source = "python"
+module-name = "shop._native"
+
+# This repository's dataclass-native, to run and to build with: not needed in a project of your own
+[tool.uv.sources]
+dataclass-native = { path = "../..", editable = true }

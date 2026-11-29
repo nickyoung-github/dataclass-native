@@ -5,7 +5,15 @@ on:
     tags: ["v*"]
 
 jobs:
+  version:
+    # The crate is of the version of the tag, which the package is of: else neither is released
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" src/dataclass_native/rust/Cargo.toml
+
   publish:
+    needs: version
     runs-on: ubuntu-latest
     environment: pypi
     permissions:
@@ -18,3 +26,13 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv build
       - uses: pypa/gh-action-pypi-publish@release/v1
+
+  crate:
+    # dataclass_native, on crates.io: which the Rust that is generated uses
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo publish --manifest-path src/dataclass_native/rust/Cargo.toml
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

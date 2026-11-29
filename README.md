@@ -5,6 +5,7 @@ Use Python dataclasses as a data description language.
 Why do this? I'm glad you asked! This approach solves several problems I've wrestled with when creating object models in Python which need to interact with native code implementations for performance reasons. The classic example is quant finance code. My main requirements are:
 
 1. Pythonic data classes, which interact nicely with pyright and other static checkers
+2. Idiomatic generated classes/structs in C++ and Rust, which integrate well with native code
 2. Ability to run the python code without code generation steps
 3. No-copy semantics when interacting with native code
 
@@ -12,11 +13,14 @@ Protobufs fail on points 1. and 2., produce hideous python and require you to di
 
 AVRO is a bit more friendly but generates its classes dynamically which fails point 1.
 
-The approach of dataclass-native is to generate native classes - currently C++, with Rust to follow,
-whose storage the Python classes use directly. Native serialisation (msgpack, Arrow/Parquet) is planned.
+dataclass-native provides ways to generate native C++ and Rust structs, whose storage the Python classes use directly.
+Descriptors replace the dataclass attributes which marshal the values into in the native classes. The initial implementation of these was in
+python but they have been superceded by native implementations for performance reasons.
 
-**Status:** early. Schema introspection, C++ header generation and the native Python binding work. Serialisation
-works to msgpack and to Arrow, in Python and C++, and to Parquet through pyarrow. Rust is to come: see
+Serialisation to JSON, msgpack and arrow is supported in python, Rust and C++. Going from arrow to parquet is a simple step, illustrated
+in the examples.
+
+**Status:** early. Caveat Emptor. Tests cover forseeable edge cases but there are naturally some compromises: see
 [DESIGN.md](DESIGN.md).
 
 ## Defining a schema
@@ -122,8 +126,17 @@ Unchanged files are untouched, so builds don't rerun needlessly.
 
 ```shell
 dataclass-native generate rust --package my_schemas --out src
-dataclass-native rust-dir   # dataclass_native's own crate, which the generated modules use: depend on it by path
 ```
+
+The generated modules use the crate [`dataclass_native`](https://crates.io/crates/dataclass_native), which is
+released with the Python package, at its version: so depend on the version of what generated them.
+
+```toml
+[dependencies]
+dataclass_native = "=1.2.0"
+```
+
+It is also in the Python package, where `dataclass-native rust-dir` prints, to depend on by path.
 
 This writes a file per module (`src/my_schemas/trades.rs`, the module `my_schemas::trades` once a crate has
 `mod my_schemas;`) of plain structs and enums. A union is an enum of its own, named for its class and field:
@@ -172,6 +185,9 @@ let tables = to_arrow(&trades)?;   // tables.root is a RecordBatch, and tables.s
 let trades: Vec<Trade> = from_arrow(&tables)?;
 ```
 
+Which arrow-rs's `parquet` writes as files: the [parquet-rust example](examples/parquet-rust) writes and reads
+those which `to_parquet` and `from_parquet` do, in Rust alone.
+
 To store Python's objects in them, as in the structs of C++ below, generate for
 [pyo3](https://pyo3.rs) instead, which also writes `src/my_schemas_native.rs`:
 
@@ -197,8 +213,9 @@ fn init(extension: &Bound<'_, PyModule>) -> PyResult<()> {
 Built as an extension module (`crate-type = ["cdylib"]`) and placed in the package as `_native`, the classes of
 `my_schemas` are then bound to the Rust structs as they would be to those of C++. Rust writes and reads them
 as msgpack and as JSON. It holds them in Arrow tables too if the extension's crate has a feature `arrow`, which is
-`["dataclass_native/arrow"]`, and is built with it: else Python does, as arrow-rs is much to build. An example
-built with maturin is to come.
+`["dataclass_native/arrow"]`, and is built with it: else Python does, as arrow-rs is much to build.
+[examples/functions-rust](examples/functions-rust) is such a project, built with
+[maturin](https://www.maturin.rs).
 
 ## Storing Python objects in the structs
 
@@ -290,7 +307,7 @@ fn init(extension: &Bound<'_, PyModule>) -> PyResult<()> {
 ```
 
 What it takes and gives are what fields may be of. If it gives a `Result`, Python raises its error: as a
-`ValueError`, if it is not an exception of pyo3's.
+`ValueError`, if it is not an exception of pyo3's. See [examples/functions-rust](examples/functions-rust).
 
 ## Serialising
 
@@ -363,7 +380,8 @@ auto tables = dataclass_native::arrow::to_arrow<Trade>(std::span<const Trade>(tr
 
 Parquet files are written from them, in C++, by an Arrow library which you link: the
 [parquet example](examples/parquet) does so with Arrow C++, writing and reading the files which `to_parquet` and
-`from_parquet` do.
+`from_parquet` do. In Rust they are by arrow-rs's `parquet`, as the
+[parquet-rust example](examples/parquet-rust) does.
 
 ## Modes
 
@@ -428,7 +446,8 @@ which Python does it, reading each field from the struct, which is slower than `
 ## Examples
 
 [examples](examples) has projects to copy from: a schema stored natively and one with C++ functions, each built by
-scikit-build-core, and a C++ program which writes Parquet files with Arrow C++.
+scikit-build-core; the same functions in Rust, built by maturin; and programs which write Parquet files, one of
+C++, with Arrow C++, and one of Rust, with arrow-rs.
 
 ## Development
 
