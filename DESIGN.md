@@ -339,7 +339,8 @@ what an object is made from, before the native class checks it.
 3. **Done:** the written wire format specification, the pure-Python msgpack codec, `Reflect<T>` and the C++
    msgpack driver.
 4. **Done:** the Arrow layout, its Python implementation with pyarrow, which also writes Parquet, and Arrow in
-   C++. To come, if wanted: Parquet from C++ alone, which needs Arrow C++.
+   C++. Parquet from C++ alone needs an Arrow library, which is not a dependency: the parquet example links
+   Arrow C++.
 5. Rust: structs with serde, PyO3 bindings, Arrow.
 6. **Done:** classes which are not frozen, whose fields may be set, held by reference, and whose arrays may be
    written to. To come: lists.
