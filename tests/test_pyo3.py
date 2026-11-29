@@ -1,0 +1,248 @@
+"""The Python extension generated in Rust for a package: built with cargo, then the tests which are for every mode are run with it"""
+
+import os
+import shutil
+import subprocess
+import sys
+import textwrap
+from importlib.machinery import EXTENSION_SUFFIXES
+from pathlib import Path
+
+import pytest
+
+from dataclass_native import ENV_VAR, Mode, rust_dir
+from dataclass_native.backends import pyo3
+from dataclass_native.cli import main
+from dataclass_native.introspect import build_schema
+
+TESTS = Path(__file__).parent
+BUILD = TESTS.parent / "build" / "tests" / "rust"
+MODULES = [
+    "schemas.trades",
+    "schemas.tree",
+    "schemas.sub.inner",
+    "schemas.kinds",
+    "schemas.validated",
+    "schemas.arrays",
+    "schemas.scalars",
+    "schemas.mutable",
+]
+# What an extension in Rust is yet to do, so the tests of it are not run: functions and Arrow
+TO_COME = [
+    "test_runtime.py::test_native_function",
+    "test_arrow.py::test_bound_objects_are_held_natively",
+    "test_arrays.py::test_native_function",
+]
+
+_MANIFEST = """\
+[package]
+name = "schemas_native"
+version = "0.0.0"
+edition = "2021"
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = "0.30"
+dataclass_native = {{ path = "{runtime}", features = ["python"] }}
+
+[build-dependencies]
+pyo3-build-config = "0.30"
+"""
+
+_LIBRARY = """\
+#![deny(warnings)]
+use pyo3::prelude::*;
+
+#[allow(dead_code)]
+mod schemas;
+mod schemas_native;
+
+#[pymodule(name = "_native")]
+fn init(extension: &Bound<'_, PyModule>) -> PyResult<()> {
+    schemas_native::register(extension)
+}
+"""
+
+# What links an extension, on macOS: as maturin does itself
+_BUILD = """\
+fn main() {
+    pyo3_build_config::add_extension_module_link_args();
+}
+"""
+
+
+@pytest.fixture(scope="module")
+def sources() -> dict[str, str]:
+    return pyo3.generate(build_schema(MODULES))
+
+
+def test_a_file_for_the_package(sources):
+    assert "schemas_native.rs" in sources and "schemas/common.rs" in sources
+    assert [path for path in sources if "/" not in path] == ["schemas_native.rs"]
+
+
+def test_classes(sources):
+    source = sources["schemas_native.rs"]
+    for text in (
+        # A frozen class shares its struct, and one which is not is held by reference
+        """\
+        #[pyclass(name = "Money", module = "schemas._native.common")]
+        pub struct schemas__common__Money(pub Held<crate::schemas::common::Money>);
+        """,
+        """\
+        #[pyclass(name = "Customer", module = "schemas._native.mutable")]
+        pub struct schemas__mutable__Customer(pub Mutable<crate::schemas::mutable::Customer>);
+        """,
+        """\
+            #[getter(amount)]
+            fn get_amount<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+                self.0.amount.to_native(py)
+            }
+
+            #[setter(amount)]
+            fn set_amount(&mut self, value: &Bound<'_, PyAny>) -> PyResult<()> {
+                let value = Native::from_native(value)?;
+                self.0.make_mut().amount = value;
+                Ok(())
+            }
+        """,
+        # An enum's members are named as Python's are
+        """\
+        #[pyclass(name = "Currency", module = "schemas._native.common", eq, eq_int, hash, frozen)]
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum schemas__common__Currency {
+            #[pyo3(name = "USD")]
+            USD = 1,
+        """,
+        # A module within a package is within that of the package
+        """\
+                module = match module.getattr("sub") {
+        """,
+        """\
+                module.add_class::<schemas__sub__inner__Order>()?;
+        """,
+        # A struct which is a field is read where it is, if neither may be set
+        """\
+            fn get_money<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+                <crate::schemas::common::Money as Frozen>::wrap(py, self.0.member(|held| &held.money))
+            }
+        """,
+        """\
+            fn get_address<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+                self.0.read().address.to_native(py)
+            }
+        """,
+    ):
+        text = textwrap.dedent(text)
+        # At whichever depth it is
+        assert any(
+            textwrap.indent(text, " " * depth) in source for depth in (0, 4, 8)
+        ), text
+
+
+def test_cli(tmp_path, capsys):
+    arguments = ["--module", "schemas.common", "--out", str(tmp_path)]
+    assert main(["generate", "pyo3", *arguments]) == 0
+    written = sorted(
+        Path(p).relative_to(tmp_path).as_posix()
+        for p in capsys.readouterr().out.split()
+    )
+    assert written == ["schemas/common.rs", "schemas/mod.rs", "schemas_native.rs"]
+
+
+@pytest.fixture(scope="module")
+def built(sources) -> Path:
+    """Where to import the schemas package from, with its extension: a copy of it, with schemas._native"""
+    if shutil.which("cargo") is None:
+        pytest.skip("No cargo")
+    # Kept between runs, so that only what has changed is built
+    crate = BUILD / "extension"
+    shutil.rmtree(crate / "src", ignore_errors=True)
+    for path, source in sources.items():
+        file = crate / "src" / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(source, encoding="utf-8")
+    (crate / "src" / "lib.rs").write_text(_LIBRARY, encoding="utf-8")
+    (crate / "build.rs").write_text(_BUILD, encoding="utf-8")
+    (crate / "Cargo.toml").write_text(
+        _MANIFEST.format(runtime=rust_dir().as_posix()), encoding="utf-8"
+    )
+    result = subprocess.run(
+        ["cargo", "build", "--quiet"],
+        cwd=crate,
+        # An extension is not linked with Python, which the interpreter loading it is
+        env=os.environ
+        | {"PYO3_BUILD_EXTENSION_MODULE": "1", "PYO3_PYTHON": sys.executable},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+    root = BUILD / "root"
+    ignore = shutil.ignore_patterns("__pycache__")
+    shutil.copytree(
+        TESTS / "schemas", root / "schemas", dirs_exist_ok=True, ignore=ignore
+    )
+    (library,) = (
+        path
+        for name in ("lib_native.so", "lib_native.dylib", "_native.dll")
+        if (path := crate / "target" / "debug" / name).is_file()
+    )
+    shutil.copyfile(library, root / "schemas" / f"_native{EXTENSION_SUFFIXES[0]}")
+    return root
+
+
+@pytest.mark.parametrize("mode", [Mode.STRICT, Mode.MIXED])
+def test_runtime_with_the_extension(built, mode):
+    files = (
+        "test_runtime.py",
+        "test_msgpack.py",
+        "test_arrow.py",
+        "test_arrays.py",
+        "test_scalars.py",
+        "test_mutable.py",
+        "test_json.py",
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "--no-cov", "-p", "no:cacheprovider"]
+        + [f"tests/{file}" for file in files]
+        + [f"--deselect=tests/{test}" for test in TO_COME]
+        # Not prepending tests to the path, where the schemas have no extension
+        + ["--import-mode=importlib", "-o", f"pythonpath={built.as_posix()}"],
+        cwd=TESTS.parent,
+        env=os.environ | {ENV_VAR: mode},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert " skipped" not in result.stdout, result.stdout
+
+
+def test_the_extension_holds_them(built):
+    """Not a plain dataclass, as mixed mode leaves what an extension is without"""
+    script = """
+        from schemas.common import Money
+        from schemas.sub.inner import Order
+        from schemas.mutable import Customer, Path
+        for cls in Money, Order, Customer, Path:
+            print(type(vars(cls.__new__(cls)).get("__native__")).__module__)
+    """
+    result = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(script)],
+        env=os.environ | {ENV_VAR: Mode.MIXED, "PYTHONPATH": str(built)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == [
+        "schemas._native.common",
+        "schemas._native.sub.inner",
+        "schemas._native.mutable",
+        "schemas._native.mutable",
+    ]

@@ -253,7 +253,11 @@ def test_undecorated_subclass():
 def test_fields_are_stored_natively():
     assert list(vars(MONEY)) == ["__native__"]
     handle = vars(MONEY)["__native__"]
-    assert type(handle).__module__ == "schemas._common_native"
+    # Of the module's own extension, or of its package's: as one in Rust is
+    assert type(handle).__module__ in (
+        "schemas._common_native",
+        "schemas._native.common",
+    )
 
     # Without copying it
     same = _any(Money)._from_native(handle)

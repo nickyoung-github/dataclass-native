@@ -2,6 +2,7 @@
 dataclass-native generate cpp --package my_schemas --out generated/include
 dataclass-native generate nanobind --package my_schemas --out generated
 dataclass-native generate rust --package my_schemas --out src
+dataclass-native generate pyo3 --package my_schemas --out src
 dataclass-native include-dir
 dataclass-native cmake-dir
 """
@@ -67,9 +68,9 @@ def main(argv: list[str] | None = None) -> int:
     generate = commands.add_parser("generate", help="Generate code from schema modules")
     generate.add_argument(
         "language",
-        choices=["cpp", "nanobind", "rust"],
+        choices=["cpp", "nanobind", "rust", "pyo3"],
         help="cpp: headers. nanobind: also the sources of the Python extension modules binding them. "
-        "rust: modules of structs",
+        "rust: modules of structs. pyo3: also the source of what holds Python's objects in them",
     )
     generate.add_argument(
         "-m",
@@ -117,16 +118,15 @@ def main(argv: list[str] | None = None) -> int:
     # Schema modules are imported to be described, not bound
     set_mode(Mode.PURE)
 
-    from .backends import bindings, cpp, rust
+    from .backends import bindings, cpp, pyo3, rust
     from .introspect import build_schema
     from .schema import SchemaError
 
     try:
         modules = [*args.module, *(m for p in args.package for m in _import_package(p))]
         schema = build_schema(modules)
-        files = (
-            rust.generate(schema) if args.language == "rust" else cpp.generate(schema)
-        )
+        generators = {"cpp": cpp, "nanobind": cpp, "rust": rust, "pyo3": pyo3}
+        files = generators[args.language].generate(schema)
         if args.language == "nanobind":
             files |= bindings.generate(schema)
     except SchemaError as e:

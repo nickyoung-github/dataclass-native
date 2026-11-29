@@ -140,7 +140,32 @@ pub struct Trade {
 }
 ```
 
-They are not yet serialised, nor are Python's objects stored in them: that is to come.
+To store Python's objects in them, as in the structs of C++ below, generate for
+[pyo3](https://pyo3.rs) instead, which also writes `src/my_schemas_native.rs`:
+
+```shell
+dataclass-native generate pyo3 --package my_schemas --out src
+```
+
+One extension, `my_schemas._native`, is of the whole package. Its crate depends on `pyo3` and on
+`dataclass_native` with its feature `python`, and its `src/lib.rs` is:
+
+```rust
+use pyo3::prelude::*;
+
+mod my_schemas;
+mod my_schemas_native;
+
+#[pymodule(name = "_native")]
+fn init(extension: &Bound<'_, PyModule>) -> PyResult<()> {
+    my_schemas_native::register(extension)
+}
+```
+
+Built as an extension module (`crate-type = ["cdylib"]`) and placed in the package as `_native`, the classes of
+`my_schemas` are then bound to the Rust structs as they would be to those of C++. Rust does not yet serialise
+them, which Python does for it, nor have functions called from Python; and an example built with maturin is
+to come.
 
 ## Storing Python objects in the structs
 
@@ -301,6 +326,52 @@ A `@native_function` follows them: `strict` raises if its native function is mis
 
 A binding built from another version of its class raises in `strict` and `mixed` modes: build it again.
 
+## Performance
+
+What it costs to hold objects natively, and what is gained by it. The times are the least of five runs, on an
+Apple M1 with Python 3.14, of extensions built for release: `uv run python tests/performance.py` prints these
+tables, of the classes of [tests/schemas](tests/schemas).
+
+- `pure`: plain dataclasses, as Python has them.
+- C++: bound to the C++ structs, whose extension reads and sets fields itself, as of 1.1.0.
+- C++, Python's descriptors: the same, read and set by way of Python, as an extension built by 1.0.0 is.
+- Rust: bound to the Rust structs. Its extension does not yet read and set fields itself, so Python does.
+
+| Nanoseconds to | `pure` | C++ | C++, Python's descriptors | Rust |
+|---|---:|---:|---:|---:|
+| Make `Money(1.5, Currency.EUR)` | 156 | 293 | 840 | 891 |
+| Make a `Trade`, of 19 fields | 1,113 | 3,537 | 6,129 | 6,771 |
+| Make a `Customer`, which is not frozen | 103 | 339 | 1,436 | 1,542 |
+| Read a float | 9 | 29 | 113 | 111 |
+| Read an enum | 17 | 25 | 176 | 186 |
+| Read a str | 9 | 37 | 121 | 120 |
+| Read a nested object | 17 | 147 | 295 | 320 |
+| Read a `Shared` object | 9 | 139 | 215 | 258 |
+| Read a tuple of 3 strs | 9 | 104 | 210 | 247 |
+| Read an array of 1,000 floats | 9 | 301 | 394 | 723 |
+| Set an int | 17 | 24 | 139 | 134 |
+| Set a str | 9 | 30 | 147 | 150 |
+| Set a nested object | 9 | 58 | 195 | 233 |
+
+A bound object is slower to make and to read than a plain dataclass, as each field is converted to and from what
+the struct holds, where Python only keeps a reference: by some three times for a number, and more for what
+Python must make an object of each time it is read. An array is not copied, whatever its size.
+
+What is gained is in what native code then does with the structs, without Python: as in serialising. An `Order`
+here is of two customers, each with two addresses: 15 values, in 7 objects. Arrow is of 10,000 of them.
+
+| Microseconds, for each `Order`, to | `pure` | C++ | Rust |
+|---|---:|---:|---:|
+| Write msgpack | 8.8 | 1.9 | 18.1 |
+| Read msgpack | 24.3 | 2.6 | 36.5 |
+| Write JSON | 10.7 | 2.3 | 20.1 |
+| Read JSON | 13.5 | 3.1 | 25.8 |
+| Write Arrow | 11.2 | 0.4 | 19.0 |
+| Read Arrow | 9.3 | 0.7 | 19.6 |
+
+C++ writes and reads the structs itself. Rust does not yet, so Python does, reading each field from the struct:
+which is slower than `pure`, until Rust has its own.
+
 ## Examples
 
 [examples](examples) has projects to copy from: a schema stored natively and one with C++ functions, each built by
@@ -312,6 +383,7 @@ scikit-build-core, and a C++ program which writes Parquet files with Arrow C++.
 uv sync
 uv run pre-commit install   # Then ruff and pyright run on committing
 uv run pytest               # Builds the extensions of tests/schemas, and the examples, with CMake in build/tests
+uv run python tests/performance.py   # Then the tables of Performance, above: it also needs cargo
 ```
 
 CI runs the same hooks (`uv run pre-commit run --all-files`) and the tests, on Linux, macOS and Windows.

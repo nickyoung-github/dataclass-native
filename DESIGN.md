@@ -66,7 +66,7 @@ it is wrong, not missing.
 | `int`, `Int8`…`Int64`, `UInt8`…`UInt64` | `Int(bits, signed)` | `std::int64_t` etc. | `i64` etc. |
 | `float`, `Float32` | `Float(bits)` | `double`, `float` | `f64`, `f32` |
 | `str` | `Str` | `std::string` | `String` |
-| `bytes` | `Bytes` | `dataclass_native::Bytes` (`std::vector<std::uint8_t>`) | `dataclass_native::Bytes` (`Vec<u8>`) |
+| `bytes` | `Bytes` | `dataclass_native::Bytes` (`std::vector<std::uint8_t>`) | `dataclass_native::Bytes` (of a `Vec<u8>`) |
 | `datetime.date` | `Date` | `dataclass_native::Date` (`sys_days`) | `dataclass_native::Date` (days since 1970-01-01) |
 | `datetime.time` (no tz) | `Time` | `dataclass_native::TimeOfDay` | `dataclass_native::TimeOfDay` (µs since midnight) |
 | `datetime.datetime` (aware) | `DateTime` | `dataclass_native::DateTime` (µs since the epoch, UTC) | `dataclass_native::DateTime` (the same) |
@@ -85,7 +85,7 @@ it is wrong, not missing.
 | `Mapping[K, V]` | `Map` | `std::map<K, V>` | `BTreeMap<K, V>` |
 | `A \| B`, `DiscriminatedUnion[A, B]` | `Union` | `std::variant<A, B>`, `dataclass_native::DiscriminatedUnion<A, B>` | an `enum` of its own, named for its class and field |
 | `Shared[A]` | `Shared` | `dataclass_native::Shared<A>` | `dataclass_native::Shared<A>` (`Arc<A>`) |
-| (recursion) | `Indirect` | `dataclass_native::Indirect<A>` | `dataclass_native::Indirect<A>` (`Box<A>`) |
+| (recursion) | `Indirect` | `dataclass_native::Indirect<A>` | `dataclass_native::Indirect<A>` (a `Box<A>`, or empty) |
 
 - `list`, `dict` and `set` are rejected, with a suggested immutable alternative.
 - Set elements and Mapping keys must be scalars or enums.
@@ -213,7 +213,8 @@ which has a `mod.rs` naming what is in it: so `mod pkg;` in a crate whose `src` 
 package. A type of another module is named by way of what both are within, as `super::common::Money`, so the
 modules may be anywhere in a crate.
 
-- The generated code uses the crate `dataclass_native`, which is in the Python package and depends on nothing:
+- The generated code uses the crate `dataclass_native`, which is in the Python package and depends on nothing,
+  but on pyo3 for its feature `python`:
   `dataclass-native rust-dir` prints its directory, to depend on by path.
 - Names are Python's: a struct's, its fields', an enum's and its members', so `Currency::USD`. One which is a
   keyword of Rust has `_` after it.
@@ -225,6 +226,38 @@ modules may be anywhere in a crate.
 - A float is not ordered in Rust, as a NaN is not: one which is the element of a frozenset, or the key of a
   Mapping, is an `Ordered<f64>`, in which a NaN is after all else.
 - A struct is compared by value, but has no `Eq` nor `Hash`, as it may hold a float.
+- `Bytes` is a type of its own, not a `Vec<u8>`, as Python has it as one: so what gives Python a `Vec` of numbers
+  does not give it `bytes`. An `Indirect` is empty by default, as in C++.
+
+`dataclass-native generate pyo3` also writes, for each package, `pkg_native.rs`: what holds Python's objects in
+the structs, by [pyo3](https://pyo3.rs), as nanobind does in those of C++.
+
+- One extension is of all of a package, `pkg._native`, where C++ has one for each module: a class of pyo3 is of
+  the extension it is built in, so the classes of one module could not be the fields of another's. Its
+  `register` adds to the extension a module for each schema module, by its path within the package, so the types
+  of `pkg.sub.mod` are in `pkg._native.sub.mod`, with its `__schema__`.
+- The Python runtime looks there for a module which has no `pkg._mod_native`. Nothing else of it differs.
+- The structs are not changed to be held: a class is generated for each, which holds an `Arc` of a frozen
+  class's struct, or the `Mutable` of one which is not. So what is written in Rust for the structs alone needs
+  no Python, and the same structs are held for it.
+- A frozen struct read from a field of a frozen object is not copied, as in C++: its class holds the object it
+  is within, which it keeps alive, and what gives the field of one. Rust has no reference which Python may
+  keep, so it is this, not a pointer to the field. Read from an object which is not frozen, or from within a
+  container or a union, it is a copy.
+- An array is read as a numpy array of its own numbers, as in C++, which keeps them alive: by Python's buffer of
+  them. Those of an array which may be written to are written where they are, by numpy, which does not take
+  the lock that `read` and `write` do in Rust: so what either gives is not to be kept while Python is called,
+  or let run.
+- The crate's feature `python` has the trait `Native`, which a type that a field may be of implements: what
+  Python is given of it, and what is taken from Python for it. The generated code implements it for each
+  struct, enum and union.
+- A class is hashed and compared as what it holds is, by where that is: so that the class made anew for a
+  `Shared` field, or for an object which is not frozen, finds the Python object which was given.
+- pyo3 says an int which is too great for its field is an `OverflowError`: the runtime makes of it the
+  `TypeError` which any value a field cannot be is.
+
+Not yet in Rust, so done by Python for what is held in it: msgpack, JSON and Arrow. Nor are functions, nor the
+descriptors of fields which C++ has, so a field is read and set by way of Python.
 
 ## Python runtime
 
@@ -376,9 +409,10 @@ what an object is made from, before the native class checks it.
    Arrow C++.
 5. Rust, for what is written in it to use the classes which Python has: analytics, say. **Done:** structs, enums
    and their defaults, generated as modules which cargo compiles, with a crate of the types they use which
-   depends on nothing. To come: msgpack, JSON and Arrow, so that Python gives Rust its objects and takes them
-   back; functions written in Rust, called as those of C++ are; and whether Python's objects are stored in the
-   Rust structs, as they are in those of C++.
+   depends on nothing; and Python's objects stored in the structs, as they are in those of C++, by an extension
+   generated for pyo3, with arrays which share their numbers with numpy. To come: functions written in Rust,
+   called as those of C++ are; msgpack, JSON and Arrow in Rust, which Python does until then; the descriptors
+   of fields which C++ has; and an example built with maturin.
 6. **Done:** classes which are not frozen, whose fields may be set, held by reference, and whose arrays may be
    written to. To come: lists.
 7. JSON. The aim is that pydantic's `TypeAdapter` reads what this writes, and this reads what it writes: not that

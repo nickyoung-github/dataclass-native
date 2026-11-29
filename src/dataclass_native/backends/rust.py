@@ -123,6 +123,8 @@ class _ModuleGenerator:
         self.__module = module
         # The enums which unions are, in the order met: by name, their source
         self.__unions: dict[str, str] = {}
+        self.unions: dict[str, tuple[list[str], tuple[s.Type, ...]]] = {}
+        """Of each, what its members are named and what they are: once generate() has been called"""
 
     def generate(self) -> str:
         items = [self.__enum(enum) for enum in self.__module.enums]
@@ -248,6 +250,7 @@ class _ModuleGenerator:
             # Before its members are, as one may be a union within it
             self.__unions[name] = ""
             variants = _variants(members)
+            self.unions[name] = variants, members
             body = "".join(
                 f"    {variant}({self.type(member, name + variant)}),\n"
                 for variant, member in zip(variants, members, strict=True)
@@ -278,7 +281,7 @@ class _ModuleGenerator:
             case s.Str():
                 return f"{_string(v)}.to_string()"
             case s.Bytes() | s.Sequence(s.Int(bits=8, signed=False)):
-                return f"vec![{', '.join(map(str, bytes(v)))}]"
+                return f"{RUNTIME}::Bytes(vec![{', '.join(map(str, bytes(v)))}])"
             case s.Date():
                 return f"{RUNTIME}::Date({(v - _EPOCH_DATE).days})"
             case s.Time():
