@@ -13,7 +13,6 @@ import re
 import struct
 import uuid
 from collections.abc import Callable, Mapping
-from enum import Enum
 from typing import Any, overload
 from weakref import WeakKeyDictionary
 
@@ -30,11 +29,13 @@ from ._wire import (
     _Invalid,
     _member,
     _name,
+    _native_class,
     _numbers,
     _order,
     _ordered,
     _struct_class,
 )
+from ._wire import _codec as _wire_codec
 from .introspect import _tag, describe, resolve
 from .schema import SchemaError
 
@@ -44,11 +45,13 @@ type _Plain = Callable[[Any, int], Any]
 type _Object = Callable[[Any], Any]
 
 _DATE = r"\d{4}-\d\d-\d\d"
-_TIME = r"\d\d:\d\d:\d\d(\.\d{1,6})?"
+_TIME = r"([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,6})?"
 _FORMS = {
     s.Date: re.compile(_DATE, re.ASCII),
     s.Time: re.compile(_TIME, re.ASCII),
-    s.DateTime: re.compile(rf"{_DATE}T{_TIME}(Z|[+-]\d\d:\d\d)", re.ASCII),
+    s.DateTime: re.compile(
+        rf"{_DATE}T{_TIME}(Z|[+-]([01]\d|2[0-3]):[0-5]\d)", re.ASCII
+    ),
     s.NaiveDateTime: re.compile(rf"{_DATE}T{_TIME}", re.ASCII),
     s.Uuid: re.compile(
         r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.ASCII | re.IGNORECASE
@@ -77,10 +80,47 @@ def from_json(tp: Any, data: str | bytes) -> Any: ...
 
 def to_json(value: Any, tp: Any = None) -> bytes:
     """
-    A value as JSON, in the format of JSON_FORMAT.md: as UTF-8, which is what is stored or sent.
+    A value as JSON, in the format of JSON_FORMAT.md: as UTF-8, which is what is stored or sent. An object stored
+    natively is written natively.
 
     :param tp: Its type, if not a @native class: any type a field may have, e.g. tuple[Trade, ...]
     """
+    cls = type(value)
+    native = _native_class(cls) if tp in (None, cls) else None
+    # Which has no JSON if a union it holds cannot be told apart: as the Python then says
+    if native is not None and hasattr(native, "__json__"):
+        from ._runtime import native_object
+
+        return native_object(value).__json__()
+    return write(value, tp)
+
+
+def from_json(tp: Any, data: str | bytes) -> Any:
+    """
+    The value of a type, read from JSON in the format of JSON_FORMAT.md. Raises ValueError if the data is not that.
+
+    :param tp: A @native class, or any type a field may have
+    """
+    native = _native_class(tp)
+    # A pydantic dataclass is made in Python, so that pydantic validates it
+    if (
+        native is not None
+        and hasattr(native, "__from_json__")
+        and not _wire_codec(tp).validated
+    ):
+        from ._runtime import wrap
+
+        return wrap(
+            tp,
+            native.__from_json__(
+                data.encode() if isinstance(data, str) else bytes(data)
+            ),
+        )
+    return read(tp, data)
+
+
+def write(value: Any, tp: Any = None) -> bytes:
+    """As to_json, in Python alone"""
     plain, _ = _root(type(value) if tp is None else tp)
     try:
         made = plain(value, 0)
@@ -92,12 +132,8 @@ def to_json(value: Any, tp: Any = None) -> bytes:
     return text.encode()
 
 
-def from_json(tp: Any, data: str | bytes) -> Any:
-    """
-    The value of a type, read from JSON in the format of JSON_FORMAT.md. Raises ValueError if the data is not that.
-
-    :param tp: A @native class, or any type a field may have
-    """
+def read(tp: Any, data: str | bytes) -> Any:
+    """As from_json, in Python alone"""
     _, make = _root(tp)
     try:
         read = json.loads(data, object_pairs_hook=_once, parse_constant=_constant)
@@ -196,56 +232,6 @@ def _codec(cls: type) -> _Codec:
         return codec
 
 
-def _by_value(enum: type[Enum]) -> dict[Any, Any] | None:
-    """An enum's members by the JSON of their values, if each is a str or an int and they differ as text"""
-    values = [member.value for member in enum]
-    if all(type(v) in (str, int) for v in values) and len(set(map(str, values))) == len(
-        values
-    ):
-        return {member.value: member for member in enum}
-    return None
-
-
-def _kinds(t: s.Type) -> frozenset[str]:
-    """The kinds of JSON value a type is written as: of a string, also what form of one, if it has its own"""
-    match t:
-        case s.Bool():
-            return frozenset({"bool"})
-        case s.Int():
-            return frozenset({"int"})
-        case s.Float():
-            return frozenset({"float"})
-        case s.Str() | s.Bytes() | s.Sequence(s.Int(bits=8, signed=False)):
-            return frozenset({"str"})
-        case s.EnumRef(cls=cls):
-            by_value = _by_value(cls)
-            return frozenset(
-                {"str"}
-                if by_value is None
-                else {"str" if type(v) is str else "int" for v in by_value}
-            )
-        case s.Date() | s.Time() | s.DateTime() | s.NaiveDateTime() | s.Uuid():
-            return frozenset({f"str:{type(t).__name__}"})
-        case s.TimeDelta() | s.Decimal():
-            return frozenset({f"str:{type(t).__name__}"})
-        case s.Sequence() | s.Tuple() | s.Set() | s.Array():
-            return frozenset({"array"})
-        case s.StructRef() | s.Shared() | s.Indirect() | s.Map():
-            return frozenset({"object"})
-        case s.Union(discriminated=True):
-            return frozenset({"object"})
-        case s.Optional() | s.Union():
-            raise AssertionError(t)
-
-
-def _collide(a: frozenset[str], b: frozenset[str]) -> bool:
-    """Whether a value of one kind may be taken for one of the other: any string, for one of a form"""
-    strings = [{k for k in kinds if k.startswith("str")} for kinds in (a, b)]
-    return bool(a & b) or any(
-        "str" in mine and theirs for mine, theirs in (strings, reversed(strings))
-    )
-
-
 def _text(t: s.Type) -> tuple[Callable[[Any], str], Callable[[str], Any]]:
     """Writes a value of a type which is written as a string, and reads it: _Invalid if it is not one"""
 
@@ -285,7 +271,8 @@ def _text(t: s.Type) -> tuple[Callable[[Any], str], Callable[[str], Any]]:
                     raise _Invalid from None
                 return value
 
-            return text, lambda read: read
+            # Nor read: half of a character, which an escape may be of, is not text
+            return text, text
 
         case s.Bytes() | s.Sequence(s.Int(bits=8, signed=False)):
             typ = bytes if isinstance(t, s.Bytes) else tuple
@@ -299,6 +286,8 @@ def _text(t: s.Type) -> tuple[Callable[[Any], str], Callable[[str], Any]]:
                     raise _Invalid from None
 
             def decoded(read: str) -> Any:
+                if len(read) % 4:
+                    raise _Invalid
                 try:
                     # Of either alphabet
                     data = base64.b64decode(
@@ -394,7 +383,7 @@ def _text(t: s.Type) -> tuple[Callable[[Any], str], Callable[[str], Any]]:
             )
 
         case s.EnumRef(cls=enum):
-            by_value = _by_value(enum)
+            by_value = s.json_values(enum)
             members = (
                 {str(value): member for value, member in by_value.items()}
                 if by_value
@@ -484,9 +473,15 @@ def _float(t: s.Float) -> tuple[Callable[[Any], Any], Callable[[Any], float]]:
         if type(plain) not in (float, int):
             raise _Invalid
         try:
-            return float(plain)
-        except OverflowError:
+            number = float(plain)
+            if t.bits == 32:
+                struct.pack("f", number)
+        except (OverflowError, struct.error):
             raise _Invalid from None
+        if not math.isfinite(number):
+            # Too great to be written as a number
+            raise _Invalid
+        return number
 
     return write, read
 
@@ -527,7 +522,7 @@ def _plain(t: s.Type, where: str) -> _Plain:
             write, _ = _float(t)
             return lambda value, depth: write(value)
 
-        case s.EnumRef(cls=enum) if (by_value := _by_value(enum)) is not None:
+        case s.EnumRef(cls=enum) if (by_value := s.json_values(enum)) is not None:
             values = {member: value for value, member in by_value.items()}
             members = s.enum_members(enum)
 
@@ -594,7 +589,7 @@ def _plain(t: s.Type, where: str) -> _Plain:
             _told_apart(t, where)
             plains = [_plain(member, where) for member in members]
             tags = [_tag(member) for member in members]
-            any_string = any("str" in _kinds(m) for m in members)
+            any_string = any("str" in s.json_kinds(m) for m in members)
 
             def union(value: Any, depth: int) -> Any:
                 index = _member(members, value)
@@ -625,19 +620,13 @@ def _exactly(typ: type, value: Any) -> Any:
 
 def _told_apart(t: s.Union, where: str):
     """Raises if a union's members are not written as different kinds of JSON, unless it says which each is"""
-    if t.discriminated:
-        return
-    kinds = [_kinds(member) for member in t.members]
-    for i, first in enumerate(kinds):
-        for j in range(i + 1, len(kinds)):
-            if _collide(first, kinds[j]):
-                pair = (t.members[i], t.members[j])
-                # Which are written where they are held, so as their classes are
-                shared = all(isinstance(member, s.Shared) for member in pair)
-                raise SchemaError(
-                    f"{where}: cannot be written as JSON, as union members {pair[0]} and {pair[1]} cannot be told "
-                    f"apart in it: use {'Shared[DiscriminatedUnion[A, B]]' if shared else 'DiscriminatedUnion'}"
-                )
+    if pair := s.json_collision(t):
+        # Which are written where they are held, so as their classes are
+        shared = all(isinstance(member, s.Shared) for member in pair)
+        raise SchemaError(
+            f"{where}: cannot be written as JSON, as union members {pair[0]} and {pair[1]} cannot be told "
+            f"apart in it: use {'Shared[DiscriminatedUnion[A, B]]' if shared else 'DiscriminatedUnion'}"
+        )
 
 
 def _object(t: s.Type, where: str) -> _Object:
@@ -662,7 +651,7 @@ def _object(t: s.Type, where: str) -> _Object:
             _, read_float = _float(t)
             return read_float
 
-        case s.EnumRef(cls=enum) if (by_value := _by_value(enum)) is not None:
+        case s.EnumRef(cls=enum) if (by_value := s.json_values(enum)) is not None:
 
             def valued(read: Any) -> Any:
                 # Of its type too: 1 is not True
@@ -750,10 +739,10 @@ def _object(t: s.Type, where: str) -> _Object:
             _told_apart(t, where)
             # Each kind of JSON value is of one member: but a string, which is of whichever reads it
             by_kind: dict[str, list[_Object]] = {}
-            any_string = any("str" in _kinds(m) for m in members)
+            any_string = any("str" in s.json_kinds(m) for m in members)
             for member in members:
                 make = _object(member, where)
-                kinds = set(_kinds(member))
+                kinds = set(s.json_kinds(member))
                 if isinstance(member, s.Float) and not any_string:
                     # One which is not finite, which is written as a string
                     kinds.add("str")

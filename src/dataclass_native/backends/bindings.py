@@ -12,7 +12,7 @@ from typing import Any
 
 from .. import schema as s
 from .._native import extension_name
-from .cpp import header_path, identifier, in_arrow, namespace, render
+from .cpp import header_path, identifier, in_arrow, in_json, namespace, render
 
 MANIFEST = "extensions.cmake"
 
@@ -67,6 +67,7 @@ def generate_module(schema: s.Schema, module_name: str) -> str:
                 "fields": [named(f.name) for f in st.fields],
                 "mutable": st.mutable,
                 "arrow": in_arrow(schema, st),
+                "json": in_json(schema, st.ref),
             }
             for st in module.structs
         ],

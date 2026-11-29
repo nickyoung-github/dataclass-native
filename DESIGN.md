@@ -345,8 +345,7 @@ what an object is made from, before the native class checks it.
 6. **Done:** classes which are not frozen, whose fields may be set, held by reference, and whose arrays may be
    written to. To come: lists.
 7. JSON. The aim is that pydantic's `TypeAdapter` reads what this writes, and this reads what it writes: not that
-   the two write the same. **Done** in Python, as [JSON_FORMAT.md](JSON_FORMAT.md) has it. To come: in C++, and
-   what that leaves undecided.
+   the two write the same. **Done**, in Python and in C++, as [JSON_FORMAT.md](JSON_FORMAT.md) has it.
 8. More types, each in every layer: the schema, C++, msgpack and Arrow. To revisit:
    - **Done:** `Decimal`, as Arrow's `decimal128`, its scale declared on the field. To come, if wanted: more than
      18 digits, and the digits pydantic's `max_digits` gives as the precision of the Arrow column.

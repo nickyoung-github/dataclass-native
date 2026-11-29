@@ -224,7 +224,15 @@ from_json(Trade, data) == trade  # True
 
 In the format of [JSON_FORMAT.md](JSON_FORMAT.md), which pydantic's `TypeAdapter` of the same class reads, and
 writes what this reads. An object held by `Shared` fields is written wherever it is held, so is no longer shared
-when read back. It is written and read by Python: not yet by C++.
+when read back. As with msgpack, objects stored natively are written and read by C++, and plain ones by Python,
+character for character the same. In C++ of your own:
+
+```cpp
+#include "dataclass_native/json.hpp"
+
+std::string data = dataclass_native::json::to_json(trade);
+auto read = dataclass_native::json::from_json<Trade>(data);
+```
 
 ### Arrow and Parquet
 

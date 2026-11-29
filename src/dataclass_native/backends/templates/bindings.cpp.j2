@@ -42,6 +42,10 @@ NB_MODULE({{ extension }}, m)
 {% endif %}
 {% endfor %}
         .def("__msgpack__", &dataclass_native::python::to_msgpack<{{ struct.type }}>)
+{% if struct.json %}
+        .def("__json__", &dataclass_native::python::to_json<{{ struct.type }}>)
+        .def_static("__from_json__", &dataclass_native::python::from_json<{{ struct.type }}>)
+{% endif %}
 {% if struct.arrow %}
         .def_static("__arrow__", &dataclass_native::python::to_arrow<{{ struct.type }}>)
         .def_static("__from_arrow__", &dataclass_native::python::from_arrow<{{ struct.type }}>)
