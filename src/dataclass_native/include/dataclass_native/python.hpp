@@ -475,15 +475,37 @@ struct type_caster<dataclass_native::Shared<T>>
     }
 };
 
-// A numpy array of what the Array holds, which is not copied: it cannot be written to, and keeps what it holds alive.
-// Made from an array of exactly its type and number of dimensions, whose numbers are copied
-template <typename T, size_t N>
-struct type_caster<dataclass_native::Array<T, N>>
+// The Python object of a Mutable<T> is that of its T, which it shares: what is set on either is set on both
+template <typename T>
+struct type_caster<dataclass_native::Mutable<T>>
 {
-    using Array = dataclass_native::Array<T, N>;
-    using Read = ndarray<numpy, const T, ndim<N>>;
+    using Caster = make_caster<std::shared_ptr<T>>;
+    NB_TYPE_CASTER(dataclass_native::Mutable<T>, Caster::Name)
+
+    bool from_python(handle src, uint32_t flags, cleanup_list* cleanup) noexcept
+    {
+        Caster caster;
+        if (src.is_none() || !caster.from_python(src, flags, cleanup))
+            return false;
+        value = Value(std::move(caster.value));
+        return true;
+    }
+
+    static handle from_cpp(const Value& value, rv_policy policy, cleanup_list* cleanup) noexcept
+    {
+        return Caster::from_cpp(value.ptr(), policy, cleanup);
+    }
+};
+
+// A numpy array of what the Array holds, which is not copied, and keeps what it holds alive. It cannot be written to,
+// unless the Array may be. Made from an array of exactly its type and number of dimensions, whose numbers are copied
+template <typename T, size_t N, bool W>
+struct type_caster<dataclass_native::Array<T, N, W>>
+{
+    using Array = dataclass_native::Array<T, N, W>;
+    using Read = ndarray<numpy, typename Array::Element, ndim<N>>;
     using Given = ndarray<const T, ndim<N>, c_contig, device::cpu>;
-    using Held = std::shared_ptr<const std::vector<T>>;
+    using Held = std::shared_ptr<std::vector<T>>;
     NB_TYPE_CASTER(Array, make_caster<Read>::Name)
 
     bool from_python(handle src, uint32_t flags, cleanup_list* cleanup) noexcept
@@ -502,7 +524,7 @@ struct type_caster<dataclass_native::Array<T, N>>
     static handle from_cpp(const Value& value, rv_policy, cleanup_list* cleanup) noexcept
     {
         const capsule owner(new Held(value.ptr()), [](void* held) noexcept { delete static_cast<Held*>(held); });
-        return make_caster<Read>::from_cpp(Read(value->data(), N, value.shape().data(), owner), rv_policy::reference,
+        return make_caster<Read>::from_cpp(Read((*value).data(), N, value.shape().data(), owner), rv_policy::reference,
                                            cleanup);
     }
 };

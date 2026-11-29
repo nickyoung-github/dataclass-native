@@ -124,6 +124,8 @@ namespace dataclass_native::msgpack
             };
 
             Bytes out;
+            // How many objects which are not frozen what is being written is within
+            int depth = 0;
             // In the order first used
             std::vector<Table> tables;
 
@@ -995,14 +997,15 @@ namespace dataclass_native::msgpack
         };
 
         // An array of numbers: as the tuple of them is, after its shape if it is of more than one dimension
-        template <class T, std::size_t N>
-        struct Codec<Array<T, N>>
+        template <class T, std::size_t N, bool W>
+        struct Codec<Array<T, N, W>>
         {
             static constexpr bool shares = false;
 
-            static void write(Writer& writer, const Array<T, N>& value)
+            static void write(Writer& writer, const Array<T, N, W>& value)
             {
-                writer.out.reserve(writer.out.size() + value->size() * (sizeof(T) + 1));
+                const std::span<const T> numbers = *value;
+                writer.out.reserve(writer.out.size() + numbers.size() * (sizeof(T) + 1));
                 if constexpr (N > 1)
                 {
                     writer.array(2);
@@ -1010,10 +1013,17 @@ namespace dataclass_native::msgpack
                     for (const std::size_t size : value.shape())
                         writer.unsigned_integer(size);
                 }
-                Codec<std::vector<T>>::write(writer, *value);
+                if constexpr (std::same_as<std::vector<T>, Bytes>)
+                    writer.bin(numbers);
+                else
+                {
+                    writer.array(numbers.size());
+                    for (const T& number : numbers)
+                        Codec<T>::write(writer, number);
+                }
             }
 
-            static Array<T, N> read(Reader& reader)
+            static Array<T, N, W> read(Reader& reader)
             {
                 if constexpr (N == 1)
                     return Codec<std::vector<T>>::read(reader);
@@ -1022,11 +1032,11 @@ namespace dataclass_native::msgpack
                     const Reader::Nested nested(reader);
                     if (reader.array() != 2 || reader.array() != N)
                         throw Mismatch{};
-                    typename Array<T, N>::Shape shape;
+                    typename Array<T, N, W>::Shape shape;
                     for (std::size_t& size : shape)
                         size = reader.integer<std::size_t>();
                     std::vector<T> values = Codec<std::vector<T>>::read(reader);
-                    if (!Array<T, N>::fits(shape, values.size()))
+                    if (!Array<T, N, W>::fits(shape, values.size()))
                         throw Mismatch{};
                     return {std::move(values), shape};
                 }
@@ -1132,6 +1142,35 @@ namespace dataclass_native::msgpack
             static Indirect<T> read(Reader& reader)
             {
                 return Indirect<T>(Codec<T>::read(reader));
+            }
+        };
+
+        // As its T: what was one object held twice is read as two
+        template <class T>
+        struct Codec<Mutable<T>>
+        {
+            static constexpr Kind kind = Codec<T>::kind;
+            static constexpr bool shares = Codec<T>::shares;
+
+            static constexpr std::string_view tag()
+            {
+                return Codec<T>::tag();
+            }
+
+            static void write(Writer& writer, const Mutable<T>& value)
+            {
+                if (!value)
+                    throw Error("An empty Mutable cannot be written");
+                // Which only an object that is not frozen may do
+                if (++writer.depth > max_depth)
+                    throw Error("An object which holds itself, or is too deeply nested, cannot be written");
+                Codec<T>::write(writer, *value);
+                --writer.depth;
+            }
+
+            static Mutable<T> read(Reader& reader)
+            {
+                return Mutable<T>(Codec<T>::read(reader));
             }
         };
 

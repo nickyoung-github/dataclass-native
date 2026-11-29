@@ -65,6 +65,7 @@ def generate_module(schema: s.Schema, module_name: str) -> str:
             described(st)
             | {
                 "fields": [named(f.name) for f in st.fields],
+                "mutable": st.mutable,
                 "arrow": in_arrow(schema, st),
             }
             for st in module.structs

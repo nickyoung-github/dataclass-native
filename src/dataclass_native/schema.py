@@ -8,7 +8,7 @@ import decimal
 import uuid
 from collections.abc import Mapping
 from contextlib import suppress
-from dataclasses import dataclass, field, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from enum import Enum as PyEnum
 from hashlib import sha256
 from typing import Any
@@ -131,6 +131,8 @@ class StructRef:
     module: str
     name: str
     cls: type = field(compare=False, repr=False)
+    mutable: bool = field(default=False, repr=False)
+    """Whether its class is not frozen: then it is held by reference, as Python holds it, not by value"""
 
 
 @dataclass(frozen=True)
@@ -151,6 +153,8 @@ class Array:
 
     element: "Int | Float"
     dimensions: int = 1
+    writeable: bool = field(default=False, repr=False)
+    """Whether it may be written to: as that of a class which is not frozen may"""
 
     @property
     def dtype(self) -> str:
@@ -282,10 +286,12 @@ class Struct:
     fields: tuple[Field, ...]
     """All fields, including those inherited, in dataclass order"""
     cls: type = field(compare=False, repr=False)
+    mutable: bool = False
+    """Whether its class is not frozen, so its fields may be set"""
 
     @property
     def ref(self) -> StructRef:
-        return StructRef(self.module, self.name, self.cls)
+        return StructRef(self.module, self.name, self.cls, self.mutable)
 
 
 @dataclass(frozen=True)
@@ -329,6 +335,8 @@ def _signature(t: Any) -> str:
     """A type as text, the same whether or not introspection has made its recursive references Indirect"""
     if isinstance(t, Indirect):
         t = t.target
+    if isinstance(t, StructRef) and t.mutable:
+        return f"Mutable({_signature(replace(t, mutable=False))})"
     if isinstance(t, tuple):
         return f"({', '.join(map(_signature, t))})"
     if not is_dataclass(t):
@@ -346,6 +354,8 @@ def schema_hash(item: Struct | Enum) -> str:
         lines = [f"{f.name}: {_signature(f.type)}" for f in item.fields]
     else:
         lines = [f"{m.name} = {m.value}" for m in item.members]
+    if isinstance(item, Struct) and item.mutable:
+        lines.append("mutable")
     return sha256("\n".join([item.tag, *lines]).encode()).hexdigest()[:16]
 
 

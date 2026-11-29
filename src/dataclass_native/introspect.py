@@ -12,7 +12,7 @@ import typing
 import uuid
 from collections import abc
 from collections.abc import Iterable, Iterator
-from dataclasses import MISSING, Field, fields, is_dataclass
+from dataclasses import MISSING, Field, fields, is_dataclass, replace
 from enum import Enum, Flag
 from importlib import import_module
 from types import ModuleType, NoneType, UnionType
@@ -146,6 +146,7 @@ class _Builder:
             tag=native_info(cls).tag,
             fields=tuple(s.Field(name, t) for name, t, _ in self.__structs[cls].fields),
             cls=cls,
+            mutable=not cls.__dataclass_params__.frozen,
         )
 
     def resolve(self, tp: Any, where: str) -> s.Type:
@@ -191,7 +192,10 @@ class _Builder:
         resolved = []
         for f in fields(cls):
             where = f"{cls.__qualname__}.{f.name}"
-            resolved.append((f.name, self.resolve(hints[f.name], where), f))
+            t = self.resolve(hints[f.name], where)
+            if not cls.__dataclass_params__.frozen:  # pyright: ignore[reportAttributeAccessIssue]
+                t = _written(t)
+            resolved.append((f.name, t, f))
 
         self.__structs[cls] = _RawStruct(cls, resolved)
 
@@ -315,7 +319,13 @@ class _Builder:
                 )
             _check_top_level(tp)
             self.__use_module(tp.__module__)
-            ref = s.StructRef(tp.__module__, tp.__name__, tp)
+            mutable = not tp.__dataclass_params__.frozen  # pyright: ignore[reportAttributeAccessIssue]
+            if shared and mutable:
+                raise SchemaError(
+                    f"{where}: Shared applies only to frozen classes: {tp.__qualname__} is not, so is held by "
+                    "reference as it is"
+                )
+            ref = s.StructRef(tp.__module__, tp.__name__, tp, mutable)
             return s.Shared(ref) if shared else ref
 
         if shared:
@@ -489,6 +499,7 @@ class _Builder:
                 for name, t, f in raw.fields
             ),
             cls=cls,
+            mutable=not cls.__dataclass_params__.frozen,
         )
 
 
@@ -536,6 +547,17 @@ def _decimal(metadata: Iterable[Any], where: str) -> s.Decimal:
         f"{where}: a Decimal needs its number of decimal places, of 0 to {s.DECIMAL_DIGITS}: "
         "Annotated[Decimal, DecimalPlaces(2)]"
     )
+
+
+def _written(t: s.Type) -> s.Type:
+    """t, as the field of a class which is not frozen: its array may be written to"""
+    match t:
+        case s.Array():
+            return replace(t, writeable=True)
+        case s.Optional(inner):
+            return s.Optional(_written(inner))
+        case _:
+            return t
 
 
 def _arrays_alone(t: s.Type, where: str) -> s.Type:
@@ -604,7 +626,8 @@ def _struct_refs(
     """
     match t:
         case s.StructRef():
-            yield t, by_value
+            # A mutable class is held by reference
+            yield t, by_value and not t.mutable
         case s.Shared(target) | s.Indirect(target):
             yield target, False
         case s.Optional(inner):
@@ -626,7 +649,7 @@ def _indirect(t: s.Type, cycle: frozenset[type]) -> s.Type:
         return t
 
     match t:
-        case s.StructRef(cls=cls) if cls in cycle:
+        case s.StructRef(cls=cls, mutable=False) if cls in cycle:
             return s.Indirect(t)
         case s.Optional(inner):
             return s.Optional(_indirect(inner, cycle))

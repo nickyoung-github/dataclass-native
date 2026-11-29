@@ -37,7 +37,7 @@ NB_MODULE(_functions, m)
     m.def("later", [](dataclass_native::Date day, int days) { return day + std::chrono::days{days}; });
 
     m.def("scaled", [](const dataclass_native::Array<double>& points, double factor) {
-        std::vector<double> scaled = *points;
+        std::vector<double> scaled((*points).begin(), (*points).end());
         for (double& point : scaled)
             point *= factor;
         return dataclass_native::Array<double>(std::move(scaled));

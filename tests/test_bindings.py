@@ -83,6 +83,7 @@ def test_runtime_with_extensions(built, mode):
             str(TESTS / "test_arrow.py"),
             str(TESTS / "test_arrays.py"),
             str(TESTS / "test_scalars.py"),
+            str(TESTS / "test_mutable.py"),
             "-q",
             "--no-cov",
             "-p",
@@ -113,6 +114,7 @@ def test_extensions_install_to_their_packages(built, tmp_path):
             "_arrays",
             "_common",
             "_kinds",
+            "_mutable",
             "_scalars",
             "_trades",
             "_tree",
@@ -378,4 +380,4 @@ def test_cli(tmp_path, capsys):
         "schemas/_common_native.cpp",
         "extensions.cmake",
     } <= written
-    assert len(written) == 17
+    assert len(written) == 19

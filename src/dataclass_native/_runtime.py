@@ -264,6 +264,11 @@ def _error(value: Any, expected: str) -> TypeError:
     return TypeError(f"{value!r} is not {expected}")
 
 
+def _by_reference(t: s.Type) -> bool:
+    """Whether a struct is held by reference, so that reading it gives the object it was given: if Shared or mutable"""
+    return isinstance(t, s.Shared) or (isinstance(t, s.StructRef) and t.mutable)
+
+
 def _to_native(t: s.Type) -> _Converter:
     """Converts a Python value of a type to that its native member is set to, checking what nanobind would not"""
     if cls := _struct_class(t):
@@ -283,7 +288,7 @@ def _to_native(t: s.Type) -> _Converter:
             _shared[id(shared)] = value
             return shared
 
-        return share if isinstance(t, s.Shared) else handle
+        return share if _by_reference(t) else handle
 
     match t:
         case s.EnumRef(cls=enum):
@@ -393,7 +398,7 @@ def _to_native(t: s.Type) -> _Converter:
 def _from_native(t: s.Type) -> _Converter:
     """Converts the value of a native member to the Python value of its type"""
     if cls := _struct_class(t):
-        if not isinstance(t, s.Shared):
+        if not _by_reference(t):
             return lambda handle: wrap(cls, handle)
 
         def shared(handle: Any) -> Any:

@@ -812,13 +812,13 @@ namespace dataclass_native::arrow
         template <class E>
         struct Numbers : Column<std::vector<E>>
         {
-            void append(const std::vector<E>& values, Writer& writer)
+            void append(std::span<const E> values, Writer&)
             {
                 if constexpr (std::same_as<std::vector<E>, Bytes>)
-                    Column<Bytes>::append(values, writer);
+                    this->put(values.data(), values.size());
                 else
                 {
-                    this->elements.put(std::span<const E>(values));
+                    this->elements.put(values);
                     this->count += static_cast<std::int64_t>(values.size());
                     this->end(true);
                 }
@@ -826,33 +826,33 @@ namespace dataclass_native::arrow
         };
 
         // An array of one dimension: its numbers
-        template <class E>
-        struct Column<Array<E>> : Numbers<E>
+        template <class E, bool W>
+        struct Column<Array<E, 1, W>> : Numbers<E>
         {
-            static void discover(const Array<E>&, Writer&)
+            static void discover(const Array<E, 1, W>&, Writer&)
             {
             }
 
-            void append(const Array<E>& value, Writer& writer)
+            void append(const Array<E, 1, W>& value, Writer& writer)
             {
                 Numbers<E>::append(*value, writer);
             }
         };
 
         // An array of more dimensions: a struct of its numbers and its shape, as arrow.variable_shape_tensor is stored
-        template <class E, std::size_t N>
-        struct Column<Array<E, N>>
+        template <class E, std::size_t N, bool W>
+        struct Column<Array<E, N, W>>
         {
             Bits validity;
             Numbers<E> data;
             Bits shapes;
             Fixed<std::int32_t> sizes;
 
-            static void discover(const Array<E, N>&, Writer&)
+            static void discover(const Array<E, N, W>&, Writer&)
             {
             }
 
-            void append(const Array<E, N>& value, Writer& writer)
+            void append(const Array<E, N, W>& value, Writer& writer)
             {
                 validity.append(true);
                 data.append(*value, writer);
@@ -1131,6 +1131,24 @@ namespace dataclass_native::arrow
         template <dataclass_native::Struct T>
         struct Column<T> : ClassColumn<T, std::remove_const_t<decltype(Reflect<T>::fields)>>
         {
+        };
+
+        // An object which is not frozen: as its T
+        template <class T>
+        struct Column<Mutable<T>> : Column<T>
+        {
+            static void discover(const Mutable<T>& value, Writer& writer)
+            {
+                if (value)
+                    Column<T>::discover(*value, writer);
+            }
+
+            void append(const Mutable<T>& value, Writer& writer)
+            {
+                if (!value)
+                    throw Error("An empty Mutable cannot be held");
+                Column<T>::append(*value, writer);
+            }
         };
 
         template <class T>
@@ -1635,20 +1653,20 @@ namespace dataclass_native::arrow
             }
         };
 
-        template <class E>
-        struct View<Array<E>> : NumbersView<E>
+        template <class E, bool W>
+        struct View<Array<E, 1, W>> : NumbersView<E>
         {
             using NumbersView<E>::NumbersView;
 
-            Array<E> get(std::int64_t index, Reader& reader) const
+            Array<E, 1, W> get(std::int64_t index, Reader& reader) const
             {
                 return NumbersView<E>::get(index, reader);
             }
         };
 
         // An array of more dimensions: the struct of its numbers and its shape
-        template <class E, std::size_t N>
-        struct View<Array<E, N>> : Slots
+        template <class E, std::size_t N, bool W>
+        struct View<Array<E, N, W>> : Slots
         {
             NumbersView<E> data;
             const ArrowArray* shapes;
@@ -1660,12 +1678,12 @@ namespace dataclass_native::arrow
             {
             }
 
-            Array<E, N> get(std::int64_t index, Reader& reader) const
+            Array<E, N, W> get(std::int64_t index, Reader& reader) const
             {
                 index += array->offset;
                 if (data.null(index) || null_at(*shapes, index))
                     invalid();
-                typename Array<E, N>::Shape shape;
+                typename Array<E, N, W>::Shape shape;
                 const std::int64_t first = (shapes->offset + index) * static_cast<std::int64_t>(N);
                 for (std::size_t i = 0; i != N; ++i)
                 {
@@ -1675,7 +1693,7 @@ namespace dataclass_native::arrow
                     shape[i] = static_cast<std::size_t>(size);
                 }
                 std::vector<E> values = data.get(index, reader);
-                if (!Array<E, N>::fits(shape, values.size()))
+                if (!Array<E, N, W>::fits(shape, values.size()))
                     invalid();
                 return {std::move(values), shape};
             }
@@ -1894,6 +1912,17 @@ namespace dataclass_native::arrow
         struct View<T> : ClassView<T, std::remove_const_t<decltype(Reflect<T>::fields)>>
         {
             using ClassView<T, std::remove_const_t<decltype(Reflect<T>::fields)>>::ClassView;
+        };
+
+        template <class T>
+        struct View<Mutable<T>> : View<T>
+        {
+            using View<T>::View;
+
+            Mutable<T> get(std::int64_t index, Reader& reader) const
+            {
+                return Mutable<T>(View<T>::get(index, reader));
+            }
         };
 
         // The table of a class's shared objects, and those of them which have been read

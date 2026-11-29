@@ -9,8 +9,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -133,26 +135,85 @@ namespace dataclass_native
         std::shared_ptr<const T> ptr_;
     };
 
-    // A numpy array of numbers, of N dimensions: immutable, and shared rather than copied, by what holds it and by
-    // the arrays which Python reads it as. Compared by value. *array is its numbers, the last of its dimensions
-    // varying fastest (as numpy's C order), which -> gives the members of; array(i, j) is one of them.
-    template <class T, std::size_t N = 1>
+    // An object of a class which is not frozen: held by reference, as Python holds it, so that what holds it sees
+    // what is set on it, and copies of what holds it share it. Compared by value. Empty only if default-constructed
+    // or moved from.
+    template <class T>
+    class Mutable
+    {
+    public:
+        Mutable() = default;
+
+        Mutable(T value) : ptr_(std::make_shared<T>(std::move(value)))
+        {
+        }
+
+        explicit Mutable(std::shared_ptr<T> ptr) : ptr_(std::move(ptr))
+        {
+        }
+
+        T& operator*() const
+        {
+            return *get();
+        }
+
+        T* operator->() const
+        {
+            return get();
+        }
+
+        T* get() const
+        {
+            if (!ptr_)
+                throw std::logic_error("dataclass_native::Mutable is empty");
+            return ptr_.get();
+        }
+
+        const std::shared_ptr<T>& ptr() const
+        {
+            return ptr_;
+        }
+
+        explicit operator bool() const
+        {
+            return static_cast<bool>(ptr_);
+        }
+
+        friend bool operator==(const Mutable& lhs, const Mutable& rhs)
+        {
+            if (lhs.ptr_ == rhs.ptr_)
+                return true;
+            if (!lhs.ptr_ || !rhs.ptr_)
+                return false;
+            return *lhs.ptr_ == *rhs.ptr_;
+        }
+
+    private:
+        std::shared_ptr<T> ptr_;
+    };
+
+    // A numpy array of numbers, of N dimensions: shared rather than copied, by what holds it and by the arrays which
+    // Python reads it as. Compared by value. *array is its numbers, the last of its dimensions varying fastest (as
+    // numpy's C order), and array(i, j) is one of them. It is immutable unless Writeable, as is that of a class which
+    // is not frozen: then its numbers may be written, by C++ and by Python, though there are always as many of them.
+    template <class T, std::size_t N = 1, bool Writeable = false>
     class Array
     {
     public:
         using Shape = std::array<std::size_t, N>;
+        using Element = std::conditional_t<Writeable, T, const T>;
 
         Array() = default;
 
         Array(std::vector<T> values)
             requires(N == 1)
-            : shape_{values.size()}, ptr_(std::make_shared<const std::vector<T>>(std::move(values)))
+            : shape_{values.size()}, ptr_(std::make_shared<std::vector<T>>(std::move(values)))
         {
         }
 
         // Throws std::invalid_argument unless the shape is that of the numbers
         Array(std::vector<T> values, const Shape& shape)
-            : shape_(shape), ptr_(std::make_shared<const std::vector<T>>(std::move(values)))
+            : shape_(shape), ptr_(std::make_shared<std::vector<T>>(std::move(values)))
         {
             if (!fits(shape, ptr_->size()))
                 throw std::invalid_argument("dataclass_native::Array is not of its shape");
@@ -179,42 +240,46 @@ namespace dataclass_native
             return shape_;
         }
 
+        std::size_t size() const
+        {
+            return ptr_ ? ptr_->size() : 0;
+        }
+
         // The number at an index of each dimension, which is not checked
         template <std::convertible_to<std::size_t>... I>
             requires(sizeof...(I) == N)
-        const T& operator()(I... index) const
+        Element& operator()(I... index) const
         {
             std::size_t at = 0;
             std::size_t dimension = 0;
             ((at = at * shape_[dimension++] + static_cast<std::size_t>(index)), ...);
-            return (**this)[at];
+            return (*ptr_)[at];
         }
 
-        const std::vector<T>& operator*() const
+        std::span<Element> operator*() const
         {
-            static const std::vector<T> none;
-            return ptr_ ? *ptr_ : none;
+            return ptr_ ? std::span<Element>(*ptr_) : std::span<Element>();
         }
 
-        const std::vector<T>* operator->() const
-        {
-            return &**this;
-        }
-
-        const std::shared_ptr<const std::vector<T>>& ptr() const
+        // What holds its numbers, which those who read them share
+        const std::shared_ptr<std::vector<T>>& ptr() const
         {
             return ptr_;
         }
 
         friend bool operator==(const Array& lhs, const Array& rhs)
         {
-            return lhs.shape_ == rhs.shape_ && (lhs.ptr_ == rhs.ptr_ || *lhs == *rhs);
+            return lhs.shape_ == rhs.shape_ && (lhs.ptr_ == rhs.ptr_ || std::ranges::equal(*lhs, *rhs));
         }
 
     private:
         Shape shape_{};
-        std::shared_ptr<const std::vector<T>> ptr_;
+        std::shared_ptr<std::vector<T>> ptr_;
     };
+
+    // The array of a class which is not frozen
+    template <class T, std::size_t N = 1>
+    using MutableArray = Array<T, N, true>;
 
     // A value stored out of line, so that recursive types are possible: copied deeply and compared by value (as
     // C++26's std::indirect, or Rust's Box<T>). Unlike std::indirect, it is empty when default-constructed, so that

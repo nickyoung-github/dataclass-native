@@ -329,6 +329,9 @@ class _ModuleGenerator:
             case s.Decimal(places):
                 self.__runtime = True
                 return f"{RUNTIME}::Decimal<{places}>"
+            case s.StructRef(module, name, mutable=True):
+                self.__runtime = True
+                return f"{RUNTIME}::Mutable<{self.__name(module, name)}>"
             case s.EnumRef(module, name) | s.StructRef(module, name):
                 return self.__name(module, name)
             case s.Optional(inner):
@@ -340,7 +343,8 @@ class _ModuleGenerator:
             case s.Array(element, dimensions):
                 self.__runtime = True
                 more = f", {dimensions}" if dimensions > 1 else ""
-                return f"{RUNTIME}::Array<{self.type(element)}{more}>"
+                name = "MutableArray" if t.writeable else "Array"
+                return f"{RUNTIME}::{name}<{self.type(element)}{more}>"
             case s.Tuple(elements):
                 self.__std_includes.add("tuple")
                 return f"std::tuple<{', '.join(self.type(e) for e in elements)}>"
@@ -408,7 +412,8 @@ class _ModuleGenerator:
                     f".{identifier(f.name)} = {self.value(f.type, getattr(v, f.name), where)}"
                     for f in struct.fields
                 )
-                return f"{self.type(t)}{{{inits}}}"
+                made = f"{self.__name(t.module, t.name)}{{{inits}}}"
+                return f"{self.type(t)}{{{made}}}" if t.mutable else made
             case s.Optional(inner):
                 if v is None:
                     self.__std_includes.add("optional")

@@ -12,7 +12,7 @@ to as "the old implementation".
 | | Decision | Why |
 |---|---|---|
 | Schema | Plain stdlib `@dataclass(frozen=True)`, plus `@native` | Type checkers and IDEs see ordinary dataclasses |
-| Mutability | Frozen classes only, for now | A copy and a view of an immutable value cannot be told apart, so Python's reference semantics and native value semantics agree |
+| Mutability | A frozen class is held by value, one which is not by reference | A copy and a view of an immutable value cannot be told apart, so Python's reference semantics and native value semantics agree. An object which may be set is held as Python holds it |
 | Opt-in | The `@native` decorator, applied above `@dataclass` | It runs once the dataclass's fields are final, needs no metaclass, and so never conflicts with other metaclasses |
 | Polymorphism | None: use unions | Inheritance only reuses fields, which are copied into each native struct, so C++ and Rust match |
 | C++ bindings | nanobind | It is faster and smaller than pybind11, stores C++ objects inside the Python object, and makes Python enums |
@@ -76,6 +76,7 @@ it is wrong, not missing.
 | `Annotated[Decimal, DecimalPlaces(2)]` | `Decimal(places)` | `dataclass_native::Decimal<2>` (a 64-bit integer of its places) | |
 | `Enum` | `EnumRef` | `enum class` | `enum` |
 | `@native` class | `StructRef` | `struct` | `struct` |
+| `@native` class, not frozen | `StructRef`, `mutable` | `dataclass_native::Mutable<A>` | |
 | `X \| None` | `Optional` | `std::optional<X>` | `Option<X>` |
 | `tuple[X, ...]` | `Sequence` | `std::vector<X>` | `Vec<X>` |
 | `Vector[np.float64]`, `Matrix[np.float64]` etc. | `Array(element, dimensions)` | `dataclass_native::Array<double>`, `Array<double, 2>` etc. | `Arc<[f64]>` and a shape etc. |
@@ -128,9 +129,9 @@ it is wrong, not missing.
 - `Shared` applies to each member of a union: `Shared[A | B]` is `Shared[A] | Shared[B]`. What is shared is a
   particular `A`, which another `Shared[A]` field may also hold.
 - `Shared` applies only to `@native` classes (and unions or optionals of them).
-- Because only frozen classes are supported, a graph of shared objects can have no cycles: an immutable object
-  can't be changed after it is built to point back at its parent. Reference-counted cycles would leak, so mutable
-  classes will need this rule enforced.
+- Because only a frozen class may be `Shared`, a graph of shared objects alone can have no cycles: an immutable
+  object can't be changed after it is built to point back at its parent. An object which is not frozen may be set
+  to hold itself: see Limitations.
 - When serialised, `Shared` means "write separately, and refer to it" (see below).
 
 ### Recursion
@@ -241,7 +242,14 @@ extension module `pkg._mod_native`, which binds the module's types with nanobind
   classes its fields use.
 - Each field becomes a data descriptor, getting and setting the handle's member. The stock dataclass `__init__`,
   `__eq__`, `__repr__`, `replace`, `fields` and `asdict` keep working: the frozen `__init__` uses
-  `object.__setattr__`, which goes through data descriptors.
+  `object.__setattr__`, which goes through data descriptors, as does setting a field of a class which is not
+  frozen.
+- A class which is not frozen is held by reference, by whatever holds it: natively a `dataclass_native::Mutable<A>`,
+  a reference-counted pointer to it. So the object a field is read as is the object it was given, and what is set
+  on it is seen by all which hold it. Copies of a struct share it, as a shallow copy does in Python. It is compared
+  by value, has no hash, and may not be `Shared`. A class of either kind may hold one of the other.
+- A frozen struct read from an object which is not frozen is a copy of the member, not a view of it, as the member
+  may be set to another.
 - The descriptor converts between Python's values and the extension's: a `@native` object and its handle, an enum's
   member and the native enum's, `tuple` and `list`, `frozenset` and `set`, `Mapping` and `dict`. A struct which is
   read is a view of the member, not a copy: it keeps the object holding it alive.
@@ -250,6 +258,13 @@ extension module `pkg._mod_native`, which binds the module's types with nanobind
   neither copied with the struct holding it nor changed by that being given another. What it is made from is
   copied, once, and must be an array of exactly its type and number of dimensions. Natively its numbers are held
   with the last dimension varying fastest (numpy's C order), whatever the order of what it was made from.
+- The array of a class which is not frozen may be written to: natively a `dataclass_native::MutableArray`. What
+  Python writes to the array it read is written to the native array's memory, and so is seen by C++ and by the
+  copies of the struct, which share it. It is still copied when given, so in a bound mode writing to the array
+  which was given does not change the object, as it does a plain dataclass. Its size is fixed: for another, the
+  field is set.
+- In C++ an array is read as a `std::span` of its numbers, `*array`, so that what holds them need not be a
+  `std::vector`.
 - A class with arrays is given an `__eq__` and `__hash__` of its own, in every mode, as the dataclass's compare
   each field with `==`, which of two arrays gives an array. Arrays are equal which hold the same bits: so one of
   NaN equals itself, and 0.0 is not -0.0.
@@ -310,8 +325,11 @@ what an object is made from, before the native class checks it.
 - Using these types from other extension modules requires the same nanobind ABI.
 - Generation imports the schema modules, so runs their code.
 - Built and tested in CI with gcc on Linux, clang on macOS and Visual Studio on Windows, not elsewhere.
-- Mutable classes (later) bring back the problem of references versus copies: path-based proxies for nested values
-  and containers, and `Shared` for real aliasing.
+- An object which is not frozen, held more than once, is read back from msgpack or Arrow as an object for each time
+  it was held. One which holds itself, or is within more than 256 others, is not written: and in a bound mode one
+  which holds itself is never freed.
+- Containers are immutable whatever holds them: a tuple, frozenset or Mapping is set whole. Lists which change in
+  place would be views of the native container, not Python's `list`.
 
 ## Phases
 
@@ -323,7 +341,8 @@ what an object is made from, before the native class checks it.
 4. **Done:** the Arrow layout, its Python implementation with pyarrow, which also writes Parquet, and Arrow in
    C++. To come, if wanted: Parquet from C++ alone, which needs Arrow C++.
 5. Rust: structs with serde, PyO3 bindings, Arrow.
-6. Mutable classes.
+6. **Done:** classes which are not frozen, whose fields may be set, held by reference, and whose arrays may be
+   written to. To come: lists.
 7. JSON, in Python and C++. The aim is that pydantic's `TypeAdapter` reads what this writes, and this reads what
    it writes: not that the two write the same.
 8. More types, each in every layer: the schema, C++, msgpack and Arrow. To revisit:
