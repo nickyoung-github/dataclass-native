@@ -89,7 +89,9 @@ def to_msgpack(value: Any, tp: Any = None) -> bytes:
     :param tp: Its type, if not a @native class: any type a field may have, e.g. tuple[Trade, ...]
     """
     cls = type(value)
-    if tp in (None, cls) and _native_class(cls) is not None:
+    native = _native_class(cls) if tp in (None, cls) else None
+    # Which an extension need not write itself: then Python does
+    if native is not None and hasattr(native, "__msgpack__"):
         from ._runtime import native_object
 
         return native_object(value).__msgpack__()
@@ -104,7 +106,11 @@ def from_msgpack(tp: Any, data: bytes) -> Any:
     """
     native = _native_class(tp)
     # A pydantic dataclass is made in Python, so that pydantic validates it
-    if native is not None and not _codec(tp).validated:
+    if (
+        native is not None
+        and hasattr(native, "__from_msgpack__")
+        and not _codec(tp).validated
+    ):
         from ._runtime import wrap
 
         return wrap(tp, native.__from_msgpack__(bytes(data)))

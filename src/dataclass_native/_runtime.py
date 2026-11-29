@@ -76,8 +76,9 @@ _bindings: dict[type, _Binding | None] = {}
 _enums: dict[type[Enum], type] = {}
 # Being bound: installed together, as they may refer to each other
 _pending: list[_Binding] = []
-# The Python objects of the handles which have been shared, so that a Shared field gives the object it was given
-_shared: WeakValueDictionary[int, Any] = WeakValueDictionary()
+# The Python objects of the handles which have been shared, so that a Shared field gives the object it was given.
+# By the handle, which is hashed as what it holds is: so one made anew for the same native object finds it
+_shared: WeakValueDictionary[Any, Any] = WeakValueDictionary()
 
 _REMEDY = (
     f"Build its extension, or set {ENV_VAR} to {Mode.MIXED.value} or {Mode.PURE.value}"
@@ -238,7 +239,23 @@ def _binding(cls: type) -> _Binding:
 
 
 def _extension(module: str) -> ModuleType:
-    return _import(extension_name(module))
+    """The extension of a schema module: its own, or what one extension for all of its package has for it"""
+    try:
+        return _import(extension_name(module))
+    except _Missing as missing:
+        # As one written in Rust is: pkg._native, with a module within it for each schema module, by its path
+        package, _, within = module.partition(".")
+        try:
+            extension: Any = _import(f"{package}._native")
+        except _Missing:
+            raise missing from None
+        for part in within.split("."):
+            extension = getattr(extension, part, None)
+            if extension is None:
+                raise _Missing(
+                    f"{package}._native was built without {module}"
+                ) from None
+        return extension
 
 
 def _import(name: str) -> ModuleType:
@@ -313,7 +330,7 @@ def _to_native(t: s.Type) -> _Converter:
 
         def share(value: Any) -> Any:
             shared = handle(value)
-            _shared[id(shared)] = value
+            _shared[shared] = value
             return shared
 
         return share if _by_reference(t) else handle
@@ -431,9 +448,9 @@ def _from_native(t: s.Type) -> _Converter:
 
         def shared(handle: Any) -> Any:
             try:
-                return _shared[id(handle)]
+                return _shared[handle]
             except KeyError:
-                obj = _shared[id(handle)] = wrap(cls, handle)
+                obj = _shared[handle] = wrap(cls, handle)
                 return obj
 
         return shared
@@ -574,7 +591,8 @@ def _set(handle: Any, obj: Any, name: str, value: Any, to_native: _Converter):
     except (
         TypeError,
         ValueError,
-    ):  # A ValueError from bytes(), of ints which are not bytes
+        OverflowError,
+    ):  # A ValueError from bytes(), of ints which are not bytes: and an OverflowError of an int, from Rust
         raise TypeError(
             f"{type(obj).__qualname__}.{name} cannot be {value!r}"
         ) from None

@@ -322,7 +322,7 @@ def test_cargo_compiles_it(sources):
         encoding="utf-8",
     )
     result = subprocess.run(
-        ["cargo", "run", "--quiet", "--offline"],
+        ["cargo", "run", "--quiet"],
         cwd=crate,
         capture_output=True,
         text=True,

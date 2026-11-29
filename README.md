@@ -140,7 +140,32 @@ pub struct Trade {
 }
 ```
 
-They are not yet serialised, nor are Python's objects stored in them: that is to come.
+To store Python's objects in them, as in the structs of C++ below, generate for
+[pyo3](https://pyo3.rs) instead, which also writes `src/my_schemas_native.rs`:
+
+```shell
+dataclass-native generate pyo3 --package my_schemas --out src
+```
+
+One extension, `my_schemas._native`, is of the whole package. Its crate depends on `pyo3` and on
+`dataclass_native` with its feature `python`, and its `src/lib.rs` is:
+
+```rust
+use pyo3::prelude::*;
+
+mod my_schemas;
+mod my_schemas_native;
+
+#[pymodule(name = "_native")]
+fn init(extension: &Bound<'_, PyModule>) -> PyResult<()> {
+    my_schemas_native::register(extension)
+}
+```
+
+Built as an extension module (`crate-type = ["cdylib"]`) and placed in the package as `_native`, the classes of
+`my_schemas` are then bound to the Rust structs as they would be to those of C++. Rust does not yet serialise
+them, which Python does for it, nor have functions called from Python; and an example built with maturin is
+to come.
 
 ## Storing Python objects in the structs
 
