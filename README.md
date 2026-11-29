@@ -213,6 +213,19 @@ dataclass_native::Bytes data = dataclass_native::msgpack::to_msgpack(trade);
 auto read = dataclass_native::msgpack::from_msgpack<Trade>(data);
 ```
 
+### JSON
+
+```python
+from dataclass_native import from_json, to_json
+
+data = to_json(trade)  # bytes, of UTF-8
+from_json(Trade, data) == trade  # True
+```
+
+In the format of [JSON_FORMAT.md](JSON_FORMAT.md), which pydantic's `TypeAdapter` of the same class reads, and
+writes what this reads. An object held by `Shared` fields is written wherever it is held, so is no longer shared
+when read back. It is written and read by Python: not yet by C++.
+
 ### Arrow and Parquet
 
 ```python

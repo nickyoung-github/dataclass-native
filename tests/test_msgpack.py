@@ -12,7 +12,7 @@ from typing import Any
 import msgpack
 import pytest
 from schemas.common import Currency, Fund, Money, Party, Side
-from schemas.kinds import Graded, Kinds, Level, Link
+from schemas.kinds import Dealt, Graded, Kinds, Level, Link
 from schemas.trades import Bond, Cash, Trade
 from schemas.tree import Expr, Leaf, Node, Wrapper
 from schemas.validated import Account, Holder
@@ -523,3 +523,14 @@ def test_extensions_are_read(length):
     assert unpack(_packed(msgpack.ExtType(5, data))) == Ext(5, data)
     # msgpack's own types have negative codes
     assert unpack(b"\xd4\x80x") == Ext(-128, b"x")
+
+
+def test_shared_discriminated_union():
+    party, fund = Party("Acme", "LEI1", 3), Fund("Fund", "Ann")
+    dealt = Dealt(party, (fund, party), fund)
+    data = to_msgpack(dealt)
+    # A reference, with the tag of its class
+    assert unpack(data)["root"]["others"][1] == {"t": "party.v1", "v": Ext(1, bytes(8))}
+    result = _round_trip(dealt)
+    assert result.others[1] is result.party and result.last is result.others[0]
+    assert type(result.last) is Fund

@@ -1,6 +1,7 @@
 """Python dataclasses as a data description language, stored in generated native structs"""
 
 from ._arrow import ArrowTables, from_arrow, from_parquet, to_arrow, to_parquet
+from ._json import from_json, to_json
 from ._mode import ENV_VAR, Mode, mode, set_mode
 from ._native import NativeBindingError, is_native, native, native_function
 from ._wire import from_msgpack, to_msgpack
@@ -43,6 +44,7 @@ __all__ = (
     "UInt64",
     "cmake_dir",
     "from_arrow",
+    "from_json",
     "from_msgpack",
     "from_parquet",
     "include_dir",
@@ -52,6 +54,7 @@ __all__ = (
     "native_function",
     "set_mode",
     "to_arrow",
+    "to_json",
     "to_msgpack",
     "to_parquet",
 )

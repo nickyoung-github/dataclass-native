@@ -12,7 +12,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from schemas.common import Currency, Fund, Money, Party, Side
-from schemas.kinds import Graded, Kinds, Level, Link
+from schemas.kinds import Dealt, Graded, Kinds, Level, Link
 from schemas.sub.inner import Order
 from schemas.trades import Bond, Cash, Trade
 from schemas.tree import Node
@@ -458,3 +458,20 @@ def test_invalid_values():
     with pytest.raises(TypeError, match=r"Kinds.nested cannot be \(\(1,\),\)"):
         nested: Any = ((1,),)
         to_arrow((replace(Kinds(), nested=nested),))
+
+
+def test_shared_discriminated_union():
+    party, fund = Party("Acme", "LEI1", 3), Fund("Fund", "Ann")
+    values = (Dealt(party, (fund, party), fund), Dealt(fund))
+    tables = to_arrow(values)
+    # A row of the table of its class, as of a plain union of them
+    assert tables.root.to_pylist()[0]["others"][1] == {
+        "party.v1": 0,
+        "schemas.common.Fund": None,
+    }
+    assert {tag: table.num_rows for tag, table in tables.shared.items()} == {
+        "party.v1": 1,
+        "schemas.common.Fund": 1,
+    }
+    result = _round_trip(values)
+    assert result[0].others[1] is result[0].party and result[1].party is result[0].last

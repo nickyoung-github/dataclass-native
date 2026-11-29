@@ -6,7 +6,7 @@ from enum import StrEnum, auto
 
 from dataclass_native import DiscriminatedUnion, Shared, UInt8, native
 
-from .common import Currency, Money, Side
+from .common import Currency, Fund, Money, Party, Side
 
 
 @native
@@ -48,3 +48,13 @@ class Link:
 
     name: str
     next: "Shared[Link] | None" = None
+
+
+@native
+@dataclass(frozen=True)
+class Dealt:
+    """Shares an object of one of several classes, saying which it is"""
+
+    party: Shared[DiscriminatedUnion[Party, Fund]]
+    others: tuple[Shared[DiscriminatedUnion[Party, Fund]], ...] = ()
+    last: Shared[DiscriminatedUnion[Party, Fund]] | None = None

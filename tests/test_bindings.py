@@ -84,6 +84,7 @@ def test_runtime_with_extensions(built, mode):
             str(TESTS / "test_arrays.py"),
             str(TESTS / "test_scalars.py"),
             str(TESTS / "test_mutable.py"),
+            str(TESTS / "test_json.py"),
             "-q",
             "--no-cov",
             "-p",
