@@ -140,6 +140,15 @@ pub struct Trade {
 }
 ```
 
+They are written as msgpack, and read from it, as Python and C++ write and read them, with no Python:
+
+```rust
+use dataclass_native::msgpack::{from_msgpack, to_msgpack};
+
+let data: Vec<u8> = to_msgpack(&trade)?;
+let trade: Trade = from_msgpack(&data)?;
+```
+
 To store Python's objects in them, as in the structs of C++ below, generate for
 [pyo3](https://pyo3.rs) instead, which also writes `src/my_schemas_native.rs`:
 
@@ -163,8 +172,8 @@ fn init(extension: &Bound<'_, PyModule>) -> PyResult<()> {
 ```
 
 Built as an extension module (`crate-type = ["cdylib"]`) and placed in the package as `_native`, the classes of
-`my_schemas` are then bound to the Rust structs as they would be to those of C++. Rust does not yet serialise
-them, which Python does for it, and an example built with maturin is to come.
+`my_schemas` are then bound to the Rust structs as they would be to those of C++. Rust writes and reads them
+as msgpack: JSON and Arrow Python does for it, until Rust has its own. An example built with maturin is to come.
 
 ## Storing Python objects in the structs
 
@@ -381,15 +390,15 @@ here is of two customers, each with two addresses: 15 values, in 7 objects. Arro
 
 | Microseconds, for each `Order`, to | `pure` | C++ | Rust |
 |---|---:|---:|---:|
-| Write msgpack | 8.9 | 2.0 | 15.0 |
-| Read msgpack | 24.5 | 2.7 | 31.1 |
-| Write JSON | 10.8 | 2.4 | 17.0 |
-| Read JSON | 13.6 | 3.2 | 20.5 |
-| Write Arrow | 11.3 | 0.4 | 16.1 |
-| Read Arrow | 9.4 | 0.8 | 14.2 |
+| Write msgpack | 8.8 | 2.0 | 1.8 |
+| Read msgpack | 24.2 | 2.6 | 2.7 |
+| Write JSON | 10.7 | 2.3 | 17.1 |
+| Read JSON | 13.6 | 3.1 | 20.5 |
+| Write Arrow | 11.1 | 0.4 | 16.2 |
+| Read Arrow | 9.3 | 0.7 | 14.3 |
 
-C++ writes and reads the structs itself. Rust does not yet, so Python does, reading each field from the struct:
-which is slower than `pure`, until Rust has its own.
+C++ writes and reads the structs itself, as Rust does msgpack. JSON and Arrow Rust does not yet, so Python
+does, reading each field from the struct: which is slower than `pure`, until Rust has its own.
 
 ## Examples
 

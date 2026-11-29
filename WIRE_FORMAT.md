@@ -1,7 +1,7 @@
 # dataclass-native: msgpack wire format
 
 How a value of a schema type is written as [msgpack](https://github.com/msgpack/msgpack/blob/master/spec.md). Every
-implementation (Python and C++ now, Rust to come) writes and reads this. The Python one is the reference: where
+implementation (Python, C++ and Rust) writes and reads this. The Python one is the reference: where
 this document and it disagree, one of them has a bug.
 
 A reader is given the type it is to read. The data does not describe itself, beyond what a reader needs to tell

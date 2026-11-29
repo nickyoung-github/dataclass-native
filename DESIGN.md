@@ -262,7 +262,13 @@ the structs, by [pyo3](https://pyo3.rs), as nanobind does in those of C++.
   taken from that, with what the field is told: an enum by its members, a frozen struct by its class, and a
   tuple or a frozenset of what is as Python has it. The rest, Python's converters do, as for C++.
 
-Not yet in Rust, so done by Python for what is held in it: msgpack, JSON and Arrow.
+- msgpack is written and read by the crate's `msgpack`, which depends on nothing: so by Rust alone, as by an
+  extension, whose classes have the `__msgpack__` and `__from_msgpack__` which those of C++ have. The generated
+  code implements its `Wire` for each struct, enum and union, and says of each whether it is written as a
+  bundle, which the schema tells. It reads where C++ does: a struct's map in one pass, in whatever order, and a
+  bundle's shared objects from where they are when first referred to.
+
+Not yet in Rust, so done by Python for what is held in it: JSON and Arrow.
 
 ## Python runtime
 
@@ -424,7 +430,7 @@ what an object is made from, before the native class checks it.
    depends on nothing; and Python's objects stored in the structs, as they are in those of C++, by an extension
    generated for pyo3, with arrays which share their numbers with numpy; and functions written in Rust,
    called as those of C++ are, and fields read and set by descriptors of the extension's own, as those of
-   C++ are. To come: msgpack, JSON and Arrow in Rust, which Python does until then; and an example built
+   C++ are; and msgpack. To come: JSON and Arrow in Rust, which Python does until then; and an example built
    with maturin.
 6. **Done:** classes which are not frozen, whose fields may be set, held by reference, and whose arrays may be
    written to. To come: lists.
