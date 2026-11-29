@@ -299,6 +299,10 @@ class EnumMember:
     name: str
     value: int
     """The Python value if an int, else the member's position"""
+    text: str = ""
+    """What it is written as in JSON: its Python value, if every member's is a str or an int, else its name"""
+    quoted: bool = True
+    """Whether that is written as a string"""
 
 
 @dataclass(frozen=True)
@@ -353,7 +357,12 @@ def schema_hash(item: Struct | Enum) -> str:
     if isinstance(item, Struct):
         lines = [f"{f.name}: {_signature(f.type)}" for f in item.fields]
     else:
-        lines = [f"{m.name} = {m.value}" for m in item.members]
+        # With what it is in JSON, where that is not the number it is
+        lines = [
+            f"{m.name} = {m.value}"
+            + ("" if (m.text, m.quoted) == (str(m.value), False) else f" {m.text!r}")
+            for m in item.members
+        ]
     if isinstance(item, Struct) and item.mutable:
         lines.append("mutable")
     return sha256("\n".join([item.tag, *lines]).encode()).hexdigest()[:16]
@@ -371,6 +380,68 @@ def enum_members(cls: type[PyEnum]) -> dict[Any, PyEnum]:
         with suppress(TypeError):  # A value which cannot be hashed
             members.setdefault(member.value, member)
     return members
+
+
+def json_values(cls: type[PyEnum]) -> dict[Any, PyEnum] | None:
+    """An enum's members by their values, if each is a str or an int and they differ as text: as JSON has them"""
+    values = [member.value for member in cls]
+    if all(type(v) in (str, int) for v in values) and len(set(map(str, values))) == len(
+        values
+    ):
+        return {member.value: member for member in cls}
+    return None
+
+
+def json_kinds(t: Type) -> frozenset[str]:
+    """The kinds of JSON value a type is written as: of a string, also what form of one, if it has its own"""
+    match t:
+        case Bool():
+            return frozenset({"bool"})
+        case Int():
+            return frozenset({"int"})
+        case Float():
+            return frozenset({"float"})
+        case Str() | Bytes() | Sequence(Int(bits=8, signed=False)):
+            return frozenset({"str"})
+        case EnumRef(cls=cls):
+            by_value = json_values(cls)
+            return frozenset(
+                {"str"}
+                if by_value is None
+                else {"str" if type(v) is str else "int" for v in by_value}
+            )
+        case Date() | Time() | DateTime() | NaiveDateTime() | Uuid():
+            return frozenset({f"str:{type(t).__name__}"})
+        case TimeDelta() | Decimal():
+            return frozenset({f"str:{type(t).__name__}"})
+        case Sequence() | Tuple() | Set() | Array():
+            return frozenset({"array"})
+        case StructRef() | Shared() | Indirect() | Map():
+            return frozenset({"object"})
+        case Union(discriminated=True):
+            return frozenset({"object"})
+        case Optional() | Union():
+            raise ValueError(f"{t} is not a union member")
+
+
+def json_collision(t: Union) -> tuple[Type, Type] | None:
+    """Two members of a plain union which cannot be told apart in JSON, if any: a value of one may be taken for one
+    of the other, as any string may be for a string of a form"""
+    if t.discriminated:
+        return None
+    kinds = [json_kinds(member) for member in t.members]
+    for i, first in enumerate(kinds):
+        for j in range(i + 1, len(kinds)):
+            strings = [
+                {k for k in each if k.startswith("str")} for each in (first, kinds[j])
+            ]
+            if (
+                first & kinds[j]
+                or ("str" in strings[0] and strings[1])
+                or ("str" in strings[1] and strings[0])
+            ):
+                return t.members[i], t.members[j]
+    return None
 
 
 def wire_kind(t: Type) -> tuple[str, ...]:

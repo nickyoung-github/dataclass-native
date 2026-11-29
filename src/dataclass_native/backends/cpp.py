@@ -231,6 +231,8 @@ class _ModuleGenerator:
                     "name": identifier(m.name),
                     "value": _int(m.value, 64, True),
                     "literal": _literal(m.name),
+                    "text": _literal(m.text),
+                    "quoted": "true" if m.quoted else "false",
                 }
                 for m in enum.members
             ],
@@ -469,6 +471,29 @@ def shared_structs(
             for f in schema.struct(inner).fields:
                 shared_structs(schema, f.type, shared, seen)
     return shared
+
+
+def in_json(schema: s.Schema, t: s.Type, seen: set[s.StructRef] | None = None) -> bool:
+    """Whether a value of a type may be written as JSON: not if a union it may hold has members which cannot be told
+    apart in it"""
+    seen = set() if seen is None else seen
+    match t:
+        case s.StructRef() | s.Shared(target=s.StructRef()) | s.Indirect():
+            ref = t if isinstance(t, s.StructRef) else t.target
+            if ref in seen:
+                return True
+            seen.add(ref)
+            return all(in_json(schema, f.type, seen) for f in schema.struct(ref).fields)
+        case s.Optional(inner) | s.Sequence(inner) | s.Set(inner) | s.Map(_, inner):
+            return in_json(schema, inner, seen)
+        case s.Tuple(members):
+            return all(in_json(schema, m, seen) for m in members)
+        case s.Union(members):
+            return s.json_collision(t) is None and all(
+                in_json(schema, m, seen) for m in members
+            )
+        case _:
+            return True
 
 
 def in_arrow(schema: s.Schema, struct: s.Struct) -> bool:

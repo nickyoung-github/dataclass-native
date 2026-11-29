@@ -18,6 +18,7 @@
 #include <datetime.h>
 
 #include "dataclass_native/arrow.hpp"
+#include "dataclass_native/json.hpp"
 #include "dataclass_native/msgpack.hpp"
 #include "dataclass_native/types.hpp"
 
@@ -152,6 +153,20 @@ namespace dataclass_native::python
     T from_msgpack(nanobind::bytes data)
     {
         return msgpack::from_msgpack<T>({reinterpret_cast<const std::uint8_t*>(data.c_str()), data.size()});
+    }
+
+    // A native object as JSON, and one read from it: see json.hpp
+    template <class T>
+    nanobind::bytes to_json(const T& value)
+    {
+        const std::string data = json::to_json(value);
+        return nanobind::bytes(data.data(), data.size());
+    }
+
+    template <class T>
+    T from_json(nanobind::bytes data)
+    {
+        return json::from_json<T>({data.c_str(), data.size()});
     }
 
     // What a capsule of the Arrow PyCapsule interface holds, of the name it is to have

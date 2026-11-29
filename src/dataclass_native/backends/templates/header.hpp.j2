@@ -50,7 +50,7 @@ namespace dataclass_native
         static constexpr std::string_view tag = {{ enum.tag_literal }};
         static constexpr std::array members{
 {% for member in enum.members %}
-            Member{ {{- enum.qualified }}::{{ member.name }}, {{ member.literal }}},
+            Member{ {{- enum.qualified }}::{{ member.name }}, {{ member.literal }}, {{ member.text }}, {{ member.quoted }}},
 {% endfor %}
         };
     };

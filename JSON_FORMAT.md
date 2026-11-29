@@ -1,9 +1,9 @@
 # dataclass-native: JSON format
 
 How a value of a schema type is written as JSON. The aim is that [pydantic](https://docs.pydantic.dev) reads what
-this writes, and that this reads what pydantic writes: not that the two write the same text. The Python
-implementation is the reference: where this document and it disagree, one of them has a bug. There is none in C++
-yet.
+this writes, and that this reads what pydantic writes: not that the two write the same text. Python and C++
+implement it, and do write the same text as each other. The Python one is the reference: where this document and
+it disagree, one of them has a bug.
 
 A reader is given the type it is to read, as with [msgpack](WIRE_FORMAT.md).
 
@@ -36,8 +36,9 @@ A reader is given the type it is to read, as with [msgpack](WIRE_FORMAT.md).
 | `DiscriminatedUnion[A, B]` | `{"t": tag, "v": value}`, the tags being those of [msgpack](WIRE_FORMAT.md) |
 | `Shared[A]` | as `A`: see below |
 
-It is written as UTF-8, with no spaces between its tokens: `to_json` gives `bytes`. Numbers are written in the shortest form which reads
-back as the same number.
+It is written as UTF-8, with no spaces between its tokens: `to_json` gives `bytes`. A float is written as Python
+writes one: in the fewest digits which read back as it, in full from `0.0001` to `1000000000000000.0` and with an
+exponent beyond, as `1e-05` and `1e+16`. A `Float32` is written as the `float` of the same value.
 
 For example, `Money(1.5, Currency.EUR)`, whose currencies are numbered, is `{"amount":1.5,"currency":2}`.
 
@@ -75,14 +76,19 @@ others.
 - A field which is not in a class's object takes its default. If it has none, the data is rejected.
 - An entry of a class's object which is not one of its fields is ignored. So a field may be added, given a
   default, or removed, and old and new readers each read what the other wrote.
-- The entries of an object may be in any order. One with a key twice is rejected.
+- The entries of an object may be in any order. One with a key twice is rejected, where the key is a field's or
+  the object is a `Mapping`: elsewhere, such as within an entry which is ignored, a reader may not notice.
 - A `float` is read from a number of either kind, as another writer may write `1.0` as `1`. An `int` is not read
   from a number with a fraction or an exponent, nor either from a string, but for a float which is not finite.
+- A number too great to be a `float`, or a `Float32`, is rejected, and one too small to be is nought. `-0` with no
+  fraction is the integer nought, so is read as `0.0`.
+- A string with half of a character, as the escape `\ud83d` with no other after it, is rejected.
 - An integer outside the range of its type is rejected, as is an enum's value which is not a member's.
 - `NaN` and `Infinity` are not JSON, so are rejected where they are not in a string.
 - `bytes` are read from base64 of either alphabet.
 - A datetime is read with any offset, `Z` or `+01:00`, and is then in UTC: it is an instant. One with no offset is
-  rejected, as one with an offset is for a `NaiveDatetime`. A date and its time are separated by `T`.
+  rejected, as one with an offset is for a `NaiveDatetime`. A date and its time are separated by `T`. Hours are
+  to 23, minutes and seconds to 59, and the datetime is of the years 1 to 9999 in UTC.
 - A timedelta may also have years, each of 365 days, as pydantic writes one of a year or more: `"P1Y35D"`.
 - A Decimal is read as in msgpack: from digits alone, of up to 18 in all, of other decimal places than the
   field's if no digit but a zero is lost.

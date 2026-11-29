@@ -210,12 +210,18 @@ class _Builder:
         int_values = all(
             type(m.value) is int and -(2**63) <= m.value < 2**63 for m in members
         )
+        by_value = s.json_values(cls) is not None
         self.__enums[cls] = s.Enum(
             module=cls.__module__,
             name=cls.__name__,
             tag=f"{cls.__module__}.{cls.__qualname__}",
             members=tuple(
-                s.EnumMember(m.name, m.value if int_values else i)
+                s.EnumMember(
+                    m.name,
+                    m.value if int_values else i,
+                    str(m.value) if by_value else m.name,
+                    not by_value or type(m.value) is str,
+                )
                 for i, m in enumerate(members)
             ),
             cls=cls,

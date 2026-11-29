@@ -18,7 +18,7 @@ from schemas.arrays import Curve, Surface
 from schemas.common import Currency, Fund, Money, Party, Side
 from schemas.kinds import Dealt, Graded, Kinds, Level, Link
 from schemas.mutable import Address, Customer, Node, Order, Path
-from schemas.scalars import Identified, Priced, Scheduled
+from schemas.scalars import Everything, Identified, Priced, Scheduled
 from schemas.trades import Trade
 from schemas.validated import Account, Holder
 
@@ -27,12 +27,15 @@ from dataclass_native import (
     DiscriminatedUnion,
     Float32,
     Int8,
+    Mode,
     NaiveDatetime,
     Shared,
     UInt8,
     from_json,
+    mode,
     to_json,
 )
+from dataclass_native._json import read, write
 from dataclass_native.schema import SchemaError
 
 UTC = dt.UTC
@@ -125,6 +128,18 @@ def test_values(tp, value, text):
     json.loads(text)
 
 
+def _round_trip(value: Any) -> Any:
+    data = to_json(value)
+    result = from_json(type(value), data)
+    assert result == value
+    # What is written depends only on the value
+    assert to_json(result) == data
+    # The implementation in Python, which that used may not be, writes and reads the same
+    assert write(value) == data
+    assert read(type(value), data) == value
+    return result
+
+
 def _order() -> Order:
     customer = Customer("ann", Address("London", ("1 High St",)), 30, ("a",))
     return Order(customer, 9.5, (customer,), customer)
@@ -179,10 +194,7 @@ def test_classes():
         Account(Holder("ann", Party("Acme", "LEI1", 3)), Money(1.0, Currency.USD)),
     )
     for value in values:
-        text = to_json(value)
-        assert from_json(type(value), text) == value
-        # What is written depends only on the value
-        assert to_json(from_json(type(value), text)) == text
+        _round_trip(value)
     assert to_json(values[:2], tuple[Kinds, ...])[:11] == b'[{"octets":'
 
 
@@ -205,8 +217,7 @@ def test_arrays():
     assert json.loads(to_json(surface))["image"] == [[2, 0, 5], ""]
     path = Path(np.arange(3.0), np.arange(6, dtype=np.int32).reshape(2, 3))
     for value in (curve, surface, path):
-        result = from_json(type(value), to_json(value))
-        assert result == value
+        _round_trip(value)
     # As what it is read into may be written to, or not
     assert from_json(Path, to_json(path)).points.flags.writeable
     assert not from_json(Curve, to_json(curve)).points.flags.writeable
@@ -229,8 +240,8 @@ def test_shared_is_written_where_held():
         "t": "party.v1",
         "v": {"name": "Acme", "lei": "LEI1", "rating": 3},
     }
-    read_dealt = from_json(Dealt, to_json(dealt))
-    assert read_dealt == dealt and type(read_dealt.last) is Fund
+    read_dealt = _round_trip(dealt)
+    assert type(read_dealt.last) is Fund
     link = Link("a", Link("b"))
     assert to_json(link) == b'{"name":"a","next":{"name":"b","next":null}}'
     assert from_json(Link, to_json(link)) == link
@@ -409,10 +420,9 @@ def test_unions_which_json_cannot_tell_apart(tp, members):
 
 def test_objects_which_are_not_frozen():
     order = _order()
-    text = to_json(order)
-    read = from_json(Order, text)
+    result = _round_trip(order)
     # An object for each time it was held
-    assert read == order and read.customer is not read.others[0]
+    assert result.customer is not result.others[0]
     held = Node("a", Node("b"))
     assert held.next is not None
     held.next.next = held
@@ -467,3 +477,416 @@ def test_pydantic_reads_and_writes_classes():
         made = adapter.validate_json(to_json(value))
         assert made == value, value
         assert from_json(type(value), adapter.dump_json(value)) == value
+
+
+def _everything() -> Everything:
+    day, at = dt.date(2026, 1, 2), dt.time(3, 4, 5, 6)
+    instant = dt.datetime(2026, 1, 2, 3, 4, 5, 6, PARIS)
+    local = dt.datetime(2026, 1, 2, 3, 4, 5)
+    length = dt.timedelta(days=1, hours=2, minutes=3, seconds=4, microseconds=5)
+    return Everything(
+        True,
+        -128,
+        2**64 - 1,
+        1e22,
+        0.5,
+        'é"\n\x01😀',
+        b"\xfb\xff\xfe",
+        day,
+        at,
+        instant,
+        local,
+        -length,
+        KNOWN,
+        Decimal("-1.5"),
+        Side.SELL,
+        Currency.GBP,
+        by_whole={10: True, -9: False},
+        by_flag={True: 1.0, False: 0.5},
+        by_real={1.5: 1, -0.25: 2, 1e22: 3, math.inf: 4, -math.inf: 5},
+        by_text={"b": "x", 'a"': "y", "é": ""},
+        by_data={b"\x00": 1, b"": 2},
+        by_day={day: at, dt.date.min: dt.time.max},
+        by_at={at: 1, dt.time(): 2},
+        by_instant={
+            instant: length,
+            dt.datetime(1970, 1, 1, tzinfo=UTC): dt.timedelta(),
+        },
+        by_local={local: 1, dt.datetime.max: 2},
+        by_length={length: 1, -length: 2, dt.timedelta(): 3},
+        by_id={KNOWN: "known", UUID(int=0): ""},
+        by_price={Decimal(2): 1, Decimal("-0.01"): 2},
+        by_side={Side.SELL: Currency.EUR, Side.BUY: Currency.USD},
+        by_currency={Currency.GBP: Side.SELL, Currency.USD: Side.BUY},
+        lengths=frozenset({length, -length, dt.timedelta(minutes=90)}),
+        reals=(
+            1.0,
+            math.inf,
+            -0.0,
+            5e-324,
+            123456789012345680.0,
+            1e15,
+            1e16,
+            1e-4,
+            1e-5,
+        ),
+        either=local,
+        pair=(KNOWN, Decimal(2)),
+    )
+
+
+def test_every_scalar():
+    value = _everything()
+    made = json.loads(to_json(value))
+    assert made["text"] == value.text and made["by_text"] == {
+        'a"': "y",
+        "b": "x",
+        "é": "",
+    }
+    assert list(made["by_real"]) == ["-Infinity", "-0.25", "1.5", "1e+22", "Infinity"]
+    assert list(made["by_flag"]) == ["false", "true"] and list(made["by_whole"]) == [
+        "-9",
+        "10",
+    ]
+    assert made["by_currency"] == {"1": "buy", "3": "sell"} and made["currency"] == 3
+    # As Python writes a float
+    assert (
+        to_json(value).count(b'[1.0,"Infinity",-0.0,5e-324,1.2345678901234568e+17,')
+        == 1
+    )
+    assert b"1000000000000000.0,1e+16,0.0001,1e-05]" in to_json(value)
+    _round_trip(value)
+    _round_trip(Everything())
+    for either in (dt.datetime(2026, 1, 2, tzinfo=UTC), 2.5, math.inf, None):
+        _round_trip(Everything(either=either))
+    # Which is not equal to itself, so is told by what it is written as
+    nan = Everything(
+        real=math.nan, reals=(math.nan,), by_real={math.nan: 1}, either=math.nan
+    )
+    assert to_json(from_json(Everything, to_json(nan))) == to_json(nan) == write(nan)
+    assert json.loads(to_json(nan))["by_real"] == {"NaN": 1}
+
+
+# Of a field of Everything, JSON which it may or may not be read from
+FRAGMENTS: dict[str, list[str]] = {
+    "flag": ["true", "false", "1", '"true"', "null", "tru"],
+    "whole": [
+        "5",
+        "-128",
+        "127",
+        "128",
+        "-129",
+        "1.0",
+        "1e0",
+        '"1"',
+        "true",
+        "-0",
+        "01",
+        "+1",
+        "- 1",
+    ],
+    "big": ["18446744073709551615", "18446744073709551616", "-1", "-0", "0"],
+    "real": [
+        "1",
+        "-0",
+        "2.5",
+        "1E2",
+        "1e+2",
+        "1e400",
+        "-1e400",
+        "1e-400",
+        '"NaN"',
+        '"Infinity"',
+        '"-Infinity"',
+        '"nan"',
+        '"1.5"',
+        "true",
+        "123456789012345678901234567890",
+        "1.",
+        ".5",
+        "1e",
+        "0x10",
+        "NaN",
+        "Infinity",
+    ],
+    "single": [
+        "0.5",
+        "1e39",
+        "-1e39",
+        "1e-50",
+        '"Infinity"',
+        "3.4028234664e38",
+        "3.5e38",
+        "3.4028235677973362e38",
+        "3.4028235677973366e38",
+    ],
+    "text": [
+        '"a"',
+        '"\\u00e9\\ud83d\\ude00\\n\\/\\b\\f\\r\\t\\\\\\""',
+        '"\\ud800"',
+        '"\\ude00\\ud83d"',
+        '"\\ud83dx"',
+        "1",
+        '"a\tb"',
+        '"\\x41"',
+        '"\\u12"',
+        '"abc',
+        '"\\u00zz"',
+    ],
+    "data": [
+        '"-__-"',
+        '"+//+"',
+        '"-_/+"',
+        '"AA=="',
+        '"AA="',
+        '"A"',
+        '"AA==AA=="',
+        '"a b="',
+        '""',
+        '"===="',
+        '"A==="',
+        "1",
+    ],
+    "day": [
+        '"2026-01-02"',
+        '"2026-1-2"',
+        '"2026-02-30"',
+        '"2024-02-29"',
+        '"0000-01-01"',
+        '"0001-01-01"',
+        '"2026-01-02T00:00:00"',
+        '"9999-12-31"',
+        "20260102",
+        '"2026-13-01"',
+        '"2026/01/02"',
+    ],
+    "at": [
+        '"03:04:05"',
+        '"03:04:05.5"',
+        '"03:04:05.123456"',
+        '"03:04:05.1234567"',
+        '"24:00:00"',
+        '"23:59:59"',
+        '"03:04"',
+        '"03:04:05Z"',
+        '"03:04:60"',
+        '"03:60:00"',
+        '"03:04:05."',
+        '"3:04:05"',
+    ],
+    "instant": [
+        '"2026-01-02T03:04:05Z"',
+        '"2026-01-02T03:04:05.5+01:00"',
+        '"2026-01-02T03:04:05-23:59"',
+        '"2026-01-02T03:04:05+24:00"',
+        '"2026-01-02T03:04:05+00:60"',
+        '"2026-01-02T03:04:05"',
+        '"2026-01-02 03:04:05Z"',
+        '"2026-01-02T03:04:05z"',
+        '"0001-01-01T00:00:00+01:00"',
+        '"0001-01-01T00:00:00-01:00"',
+        '"9999-12-31T23:59:59-01:00"',
+        '"9999-12-31T23:59:59.999999Z"',
+        '"2026-01-02T24:00:00Z"',
+        "1767323045",
+        '"2026-01-02T03:04:05+0100"',
+    ],
+    "local": [
+        '"2026-01-02T03:04:05"',
+        '"2026-01-02T03:04:05.000007"',
+        '"2026-01-02T03:04:05Z"',
+        '"2026-01-02"',
+        '"2026-01-02T03:04"',
+        '"0001-01-01T00:00:00"',
+        '"9999-12-31T23:59:59.999999"',
+    ],
+    "length": [
+        '"P1DT2H3M4.000005S"',
+        '"-PT0.000001S"',
+        '"PT0S"',
+        '"P1Y35D"',
+        '"PT36H"',
+        '"P"',
+        '"PT"',
+        '"P1DT"',
+        '"1D"',
+        '"P1W"',
+        '"PT1.5H"',
+        '"PT1.5S"',
+        '"PT1.1234567S"',
+        '"PT1.S"',
+        '"PT.5S"',
+        '"P9999999999D"',
+        '"P1D1Y"',
+        '"PT1S1M"',
+        '"P1H"',
+        '"PT1D"',
+        '"--P1D"',
+        '"P-1D"',
+        '"P0D"',
+        '"PT1M2S"',
+        '"P1DT1H1H"',
+        '"PT1HT1M"',
+        '"p1d"',
+        '"P1D "',
+        "5",
+        '"P106751990DT23H59M59.999999S"',
+    ],
+    "id": [
+        '"12345678-1234-5678-1234-567812345678"',
+        '"12345678-1234-5678-1234-567812345678"'.upper(),
+        '"12345678123456781234567812345678"',
+        '"12345678-1234-5678-1234-56781234567g"',
+        '""',
+        '"12345678-1234-5678-1234-5678123456789"',
+        '"12345678-1234-5678-12345-67812345678"',
+    ],
+    "price": [
+        '"2"',
+        '"2.000"',
+        '"-1.50"',
+        '"1.505"',
+        '"1e2"',
+        '"+1"',
+        '"."',
+        '"1."',
+        '".5"',
+        '"10000000000000000"',
+        '"9999999999999999.99"',
+        '"0002"',
+        '"-0"',
+        "1.5",
+        '""',
+        '"-"',
+        '"1,5"',
+    ],
+    "side": ['"sell"', '"SELL"', "1", '"buy "', "null"],
+    "currency": ["2", '"2"', "2.0", "4", '"EUR"', "true", "-0", "02"],
+    "by_whole": [
+        '{"1": true, "-2": false}',
+        '{"01": true}',
+        '{"1.0": true}',
+        '{" 1": true}',
+        '{"+1": true}',
+        '{"1": 1}',
+        '{"-0": true}',
+    ],
+    "by_flag": ['{"true": 1, "false": 2.5}', '{"True": 1}', '{"1": 1}'],
+    "by_real": [
+        '{"1.5": 1, "1": 2, "1e2": 3, "Infinity": 4, " 2.0 ": 5, "-0": 6}',
+        '{"NaN": 1}',
+        '{"1.0": 1, "1": 2}',
+        '{"x": 1}',
+        '{"1e400": 1}',
+        '{"0x10": 1}',
+        '{"": 1}',
+        '{"1 2": 1}',
+    ],
+    "by_text": [
+        '{"a": "b", "": "c"}',
+        '{"a": 1}',
+        '{"a": "b", "a": "c"}',
+        '{"\\u0061": "b", "a": "c"}',
+        "{1: 2}",
+        '{"a" "b"}',
+        '{"a": "b",}',
+    ],
+    "by_data": ['{"AA==": 1, "": 2}', '{"A": 1}'],
+    "by_day": [
+        '{"2026-01-02": "03:04:05"}',
+        '{"2026-01-02": "3:04:05"}',
+        '{"2026-1-2": "03:04:05"}',
+    ],
+    "by_at": [
+        '{"03:04:05": 1, "03:04:05.000000": 2}',
+        '{"03:04:05": 1, "03:04:06": 2}',
+    ],
+    "by_instant": [
+        '{"2026-01-02T03:04:05+01:00": "PT1S"}',
+        '{"2026-01-02T03:04:05": "PT1S"}',
+    ],
+    "by_local": ['{"2026-01-02T03:04:05": 1}', '{"2026-01-02T03:04:05Z": 1}'],
+    "by_length": ['{"PT1S": 1, "-PT1S": 2}', '{"PT60S": 1, "PT1M": 2}', '{"1": 1}'],
+    "by_id": ['{"12345678-1234-5678-1234-567812345678": ""}', '{"x": ""}'],
+    "by_price": ['{"2": 1, "2.5": 2}', '{"2": 1, "2.00": 2}', '{"2.505": 1}'],
+    "by_side": ['{"sell": 2}', '{"SELL": 2}', '{"sell": "2"}'],
+    "by_currency": ['{"2": "buy"}', '{"EUR": "buy"}', '{"2": "BUY"}', '{"2.0": "buy"}'],
+    "lengths": ['["PT1S", "PT2S"]', '["PT1S", "PT1.0S"]', "{}", '["PT1S" "PT2S"]'],
+    "reals": [
+        '[1, 2.5, "NaN", -0.0]',
+        "[1,]",
+        "[,1]",
+        "[1 2]",
+        "[",
+        "[1",
+        '["1"]',
+        "[[1]]",
+    ],
+    "either": [
+        '"2026-01-02T03:04:05Z"',
+        '"2026-01-02T03:04:05"',
+        "1.5",
+        "2",
+        '"NaN"',
+        '"Infinity"',
+        '"2026-01-02"',
+        "true",
+        "null",
+        '"x"',
+        "[]",
+    ],
+    "pair": [
+        '["12345678-1234-5678-1234-567812345678", "2.5"]',
+        '["12345678-1234-5678-1234-567812345678"]',
+        '["12345678-1234-5678-1234-567812345678", "2.5", 1]',
+        "null",
+        "{}",
+        "[]",
+    ],
+}
+
+
+def _outcome(reading: Any, text: str | bytes) -> bytes | None:
+    """What was read, as it is written: or None if it was not read"""
+    try:
+        return write(reading(Everything, text))
+    except ValueError:
+        return None
+
+
+@pytest.mark.parametrize(
+    ("name", "fragment"), [(n, f) for n, fs in FRAGMENTS.items() for f in fs]
+)
+def test_both_read_the_same(name, fragment):
+    # Within what is ignored, and of any spacing
+    text = f' {{"other": [{{"a": null}}, 1e5], "{name}" :\n{fragment} }}'
+    # The implementation in Python, which that used may not be, reads the same or neither does
+    assert _outcome(from_json, text) == _outcome(read, text)
+    assert _outcome(from_json, text.encode()) == _outcome(read, text)
+
+
+def test_what_is_read_and_what_is_not():
+    """That of test_both_read_the_same which is read: so that neither reading is not what it tests"""
+    valid = {
+        name: [f for f in fragments if _outcome(read, f'{{"{name}": {f}}}') is not None]
+        for name, fragments in FRAGMENTS.items()
+    }
+    assert {name: len(fragments) for name, fragments in valid.items()} == {
+        "flag": 2, "whole": 4, "big": 3, "real": 10, "single": 5, "text": 2, "data": 5, "day": 4, "at": 4,
+        "instant": 5, "local": 4, "length": 9, "id": 2, "price": 6, "side": 1, "currency": 1, "by_whole": 2,
+        "by_flag": 1, "by_real": 2, "by_text": 1, "by_data": 1, "by_day": 1, "by_at": 1, "by_instant": 1,
+        "by_local": 1, "by_length": 1, "by_id": 1, "by_price": 1, "by_side": 1, "by_currency": 1, "lengths": 1,
+        "reals": 1, "either": 7, "pair": 2,
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize("length", ["P106751991DT4H0M54.775808S", "P200000000D"])
+def test_durations_which_only_python_holds(length):
+    # Of more microseconds than 64 bits hold, which a timedelta may be but what is stored natively may not
+    text = f'{{"length": "{length}"}}'
+    if mode() is Mode.PURE:
+        assert from_json(Everything, text).length > dt.timedelta(days=106751991)
+    else:
+        for reading in (from_json, read):
+            with pytest.raises(ValueError, match="Everything"):
+                reading(Everything, text)

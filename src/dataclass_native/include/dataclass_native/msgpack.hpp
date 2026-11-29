@@ -693,34 +693,12 @@ namespace dataclass_native::msgpack
                 writer.str(value.str());
             }
 
-            // Of digits alone, and of no more places than its own but for zeros
             static Decimal<Places> read(Reader& reader)
             {
-                std::string_view text = reader.str();
-                const bool negative = text.starts_with('-');
-                text.remove_prefix(negative ? 1 : 0);
-                const std::size_t point = text.find('.');
-                const std::string_view whole = text.substr(0, point);
-                const std::string_view fraction = point == text.npos ? whole.substr(0, 0) : text.substr(point + 1);
-                if (whole.empty() || (point != text.npos && fraction.empty()))
+                const std::optional<Decimal<Places>> value = Decimal<Places>::parse(reader.str());
+                if (!value)
                     throw Mismatch{};
-
-                std::int64_t unscaled = 0;
-                const auto digit = [&](char c)
-                {
-                    // Before it is of another digit, which may be more than an integer holds
-                    if (c < '0' || c > '9' || unscaled >= Decimal<Places>::limit / 10)
-                        throw Mismatch{};
-                    unscaled = unscaled * 10 + (c - '0');
-                };
-                for (const char c : whole)
-                    digit(c);
-                for (std::size_t place = 0; place != static_cast<std::size_t>(Places); ++place)
-                    digit(place < fraction.size() ? fraction[place] : '0');
-                for (std::size_t place = static_cast<std::size_t>(Places); place < fraction.size(); ++place)
-                    if (fraction[place] != '0')
-                        throw Mismatch{};
-                return {negative ? -unscaled : unscaled};
+                return *value;
             }
         };
 

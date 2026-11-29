@@ -1,7 +1,9 @@
+import datetime as dt
 import shutil
 import subprocess
 import sys
 import textwrap
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -92,9 +94,9 @@ def test_common(headers):
                 static constexpr std::string_view name = "Currency";
                 static constexpr std::string_view tag = "schemas.common.Currency";
                 static constexpr std::array members{
-                    Member{::schemas::common::Currency::USD, "USD"},
-                    Member{::schemas::common::Currency::EUR, "EUR"},
-                    Member{::schemas::common::Currency::GBP, "GBP"},
+                    Member{::schemas::common::Currency::USD, "USD", "1", false},
+                    Member{::schemas::common::Currency::EUR, "EUR", "2", false},
+                    Member{::schemas::common::Currency::GBP, "GBP", "3", false},
                 };
             };
 
@@ -104,8 +106,8 @@ def test_common(headers):
                 static constexpr std::string_view name = "Side";
                 static constexpr std::string_view tag = "schemas.common.Side";
                 static constexpr std::array members{
-                    Member{::schemas::common::Side::BUY, "BUY"},
-                    Member{::schemas::common::Side::SELL, "SELL"},
+                    Member{::schemas::common::Side::BUY, "BUY", "buy", true},
+                    Member{::schemas::common::Side::SELL, "SELL", "sell", true},
                 };
             };
 
@@ -804,3 +806,131 @@ def test_arrow_in_cpp_alone(tmp_path):
 
 def test_include_dir():
     assert (Path(include_dir()) / "dataclass_native" / "types.hpp").exists()
+
+
+_JSON_PROGRAM = """
+#include <fstream>
+#include <string>
+
+#include "dataclass_native/json.hpp"
+
+#include "schemas/arrays.hpp"
+#include "schemas/kinds.hpp"
+#include "schemas/mutable.hpp"
+#include "schemas/scalars.hpp"
+
+using namespace schemas;
+
+// What is read from JSON, written again: or that it is not read
+template <class T>
+std::string again(const std::string& json)
+{
+    try
+    {
+        return dataclass_native::json::to_json(dataclass_native::json::from_json<T>(json));
+    }
+    catch (const dataclass_native::json::Error& error)
+    {
+        return std::string("Error: ") + error.what();
+    }
+}
+
+// Each line of the first file is the name of a class, then JSON: the second is given a line for each
+int main(int, char** argv)
+{
+    std::ifstream lines(argv[1], std::ios::binary);
+    std::ofstream out(argv[2], std::ios::binary);
+    for (std::string name, json; lines >> name && std::getline(lines.ignore(1), json);)
+        out << (name == "Everything" ? again<scalars::Everything>(json)
+                : name == "Scheduled" ? again<scalars::Scheduled>(json)
+                : name == "Priced"    ? again<scalars::Priced>(json)
+                : name == "Kinds"     ? again<kinds::Kinds>(json)
+                : name == "Graded"    ? again<kinds::Graded>(json)
+                : name == "Dealt"     ? again<kinds::Dealt>(json)
+                : name == "Curve"     ? again<arrays::Curve>(json)
+                : name == "Surface"   ? again<arrays::Surface>(json)
+                : name == "Order"     ? again<mutable_::Order>(json)
+                : name == "Path"      ? again<mutable_::Path>(json)
+                                      : "No such class")
+            << "\\n";
+    return 0;
+}
+"""
+
+
+@needs_compiler
+def test_json_in_cpp_alone(tmp_path):
+    """C++ with no Python in it reads the JSON which Python writes, and writes it the same: or reads neither"""
+    import numpy as np
+    from schemas.arrays import Curve, Surface
+    from schemas.common import Fund, Party
+    from schemas.kinds import Dealt, Graded, Kinds
+    from schemas.mutable import Path as MutablePath
+    from schemas.scalars import Everything, Priced, Scheduled
+    from test_json import FRAGMENTS, _everything, _order
+
+    from dataclass_native._json import read, write
+
+    party = Party("Acme", "LEI1", 3)
+    values = [
+        _everything(),
+        Everything(),
+        Everything(
+            real=float("nan"), reals=(float("nan"), float("-inf")), either=float("inf")
+        ),
+        Scheduled(dt.datetime.max, either=dt.datetime(2026, 1, 2, tzinfo=dt.UTC)),
+        Priced(
+            Decimal("1.5"), Decimal("-0.000001"), by_price={Decimal(2): "two"}, either=7
+        ),
+        Kinds(
+            octets=(0, 255),
+            number="é",
+            by_name={"b": (), "a": ()},
+            blobs=(b"", b"\xff"),
+        ),
+        Graded(),
+        Dealt(party, (Fund("Fund", "Ann"), party)),
+        Curve(
+            "usd", np.array([0.0, np.nan, 1e22]), octets=np.array([0, 255], np.uint8)
+        ),
+        Surface(np.arange(6.0).reshape(2, 3), image=np.zeros((2, 0, 5), np.uint8)),
+        _order(),
+        MutablePath(np.arange(3.0), np.arange(6, dtype=np.int32).reshape(2, 3)),
+    ]
+    given = [(type(value), write(value)) for value in values]
+    # And what may not be read, of each field
+    given += [
+        (Everything, f'{{"{name}": {fragment}}}'.encode())
+        for name, fragments in FRAGMENTS.items()
+        for fragment in fragments
+    ]
+
+    def expected(cls: type, data: bytes) -> bytes | None:
+        try:
+            return write(read(cls, data))
+        except ValueError:
+            return None
+
+    lines, written = tmp_path / "given.txt", tmp_path / "written.txt"
+    lines.write_bytes(
+        b"".join(cls.__name__.encode() + b" " + data + b"\n" for cls, data in given)
+    )
+    modules = ["schemas.scalars", "schemas.kinds", "schemas.arrays", "schemas.mutable"]
+    _run(
+        tmp_path,
+        cpp.generate(build_schema(modules)),
+        _JSON_PROGRAM,
+        str(lines),
+        str(written),
+    )
+    results = written.read_bytes().split(b"\n")[:-1]
+    assert len(results) == len(given)
+    for (cls, data), result in zip(given, results, strict=True):
+        if (reference := expected(cls, data)) is None:
+            assert result.startswith(b"Error: "), (data, result)
+        else:
+            assert result == reference, data
+    # Of those which are objects, each is read
+    assert [expected(cls, data) is not None for cls, data in given[: len(values)]] == [
+        True
+    ] * len(values)

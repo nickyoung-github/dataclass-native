@@ -9,9 +9,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <variant>
@@ -74,6 +76,39 @@ namespace dataclass_native
             if (Places)
                 digits.insert(digits.size() - static_cast<std::size_t>(Places), 1, '.');
             return unscaled < 0 ? "-" + digits : digits;
+        }
+
+        // That of digits alone, with a point or not: of no more places than its own but for zeros, nor more than
+        // 18 digits
+        static std::optional<Decimal> parse(std::string_view text)
+        {
+            const bool negative = text.starts_with('-');
+            text.remove_prefix(negative ? 1 : 0);
+            const std::size_t point = text.find('.');
+            const std::string_view whole = text.substr(0, point);
+            const std::string_view fraction = point == text.npos ? whole.substr(0, 0) : text.substr(point + 1);
+            if (whole.empty() || (point != text.npos && fraction.empty()))
+                return std::nullopt;
+
+            std::int64_t unscaled = 0;
+            const auto digit = [&](char c)
+            {
+                // Before it is of another digit, which may be more than an integer holds
+                if (c < '0' || c > '9' || unscaled >= limit / 10)
+                    return false;
+                unscaled = unscaled * 10 + (c - '0');
+                return true;
+            };
+            for (const char c : whole)
+                if (!digit(c))
+                    return std::nullopt;
+            for (std::size_t place = 0; place != static_cast<std::size_t>(Places); ++place)
+                if (!digit(place < fraction.size() ? fraction[place] : '0'))
+                    return std::nullopt;
+            for (std::size_t place = static_cast<std::size_t>(Places); place < fraction.size(); ++place)
+                if (fraction[place] != '0')
+                    return std::nullopt;
+            return Decimal{negative ? -unscaled : unscaled};
         }
 
         friend auto operator<=>(const Decimal&, const Decimal&) = default;

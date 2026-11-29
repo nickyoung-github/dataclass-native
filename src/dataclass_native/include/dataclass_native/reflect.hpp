@@ -46,10 +46,14 @@ namespace dataclass_native
     {
         E value;
         std::string_view name;
+        // What it is written as in JSON, and whether as a string: its value, if every member's is a string or an
+        // integer, else its name
+        std::string_view text;
+        bool quoted;
     };
 
     template <class E>
-    Member(E, std::string_view) -> Member<E>;
+    Member(E, std::string_view, std::string_view, bool) -> Member<E>;
 
     template <class T>
     concept Struct = requires { Reflect<T>::fields; };
