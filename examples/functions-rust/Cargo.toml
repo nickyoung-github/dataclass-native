@@ -1,0 +1,25 @@
+# The extension shop._native: which holds the objects of the package's classes in Rust, and has its functions
+[package]
+name = "shop"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+# With arrow, the classes are held in Arrow tables by the extension: else by Python, as arrow-rs is much to build.
+# maturin builds with it if pyproject.toml's [tool.maturin] has features = ["arrow"]
+[features]
+arrow = ["dataclass_native/arrow"]
+
+[dependencies]
+# dataclass-native's own crate. In a project of your own it is that of crates.io, of the version of the Python
+# package which generates the Rust: dataclass_native = { version = "=1.2.0", features = ["python"] }. Here it is
+# that of this repository
+dataclass_native = { path = "../../src/dataclass_native/rust", features = ["python"] }
+pyo3 = "0.30"
+
+[build-dependencies]
+pyo3-build-config = "0.30"

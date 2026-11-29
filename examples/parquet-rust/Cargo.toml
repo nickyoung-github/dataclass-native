@@ -1,0 +1,16 @@
+# A program which writes the objects of a schema as Parquet files, and reads them back, in Rust alone
+[package]
+name = "orders"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+# dataclass-native's own crate. In a project of your own it is that of crates.io, of the version of the Python
+# package which generates the Rust: dataclass_native = { version = "=1.2.0", features = ["arrow"] }. Here it is
+# that of this repository
+dataclass_native = { path = "../../src/dataclass_native/rust", features = ["arrow"] }
+# arrow-rs's Parquet, which dataclass-native does not depend on: of the version of arrow-rs which dataclass_native
+# is of, as it is its arrays which this writes
+parquet = { version = "59", default-features = false, features = ["arrow", "snap"] }
+arrow-select = "59"
