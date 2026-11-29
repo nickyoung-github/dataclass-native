@@ -1,6 +1,7 @@
 //! Between the types of this crate and what a Python extension gives of them to Python: as nanobind does of those
 //! of C++. The generated bindings use it for each field of a struct.
 
+use crate::msgpack;
 use crate::{
     Array, Bytes, Date, DateTime, Decimal, Indirect, Mutable, MutableArray, NaiveDateTime, Ordered, TimeDelta,
     TimeOfDay, Uuid,
@@ -928,3 +929,16 @@ function!(5: A 0, B 1, C 2, D 3, E 4);
 function!(6: A 0, B 1, C 2, D 3, E 4, F 5);
 function!(7: A 0, B 1, C 2, D 3, E 4, F 5, G 6);
 function!(8: A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);
+
+/// A struct as msgpack, and one read from it: what the class of each has as `__msgpack__` and `__from_msgpack__`,
+/// which dataclass_native's to_msgpack and from_msgpack call
+pub fn to_msgpack<'py, T: msgpack::Wire>(py: Python<'py>, value: &T) -> PyResult<Bound<'py, PyBytes>> {
+    match msgpack::to_msgpack(value) {
+        Ok(data) => Ok(PyBytes::new(py, &data)),
+        Err(error) => Err(PyValueError::new_err(error.0)),
+    }
+}
+
+pub fn from_msgpack<T: msgpack::Wire>(data: &[u8]) -> PyResult<T> {
+    msgpack::from_msgpack(data).map_err(|error| PyValueError::new_err(error.0))
+}

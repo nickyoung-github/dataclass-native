@@ -7,6 +7,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 #[cfg(feature = "python")]
 mod fields;
+pub mod msgpack;
 #[cfg(feature = "python")]
 pub mod python;
 
@@ -69,6 +70,38 @@ impl<const PLACES: u32> Decimal<PLACES> {
     /// Whether it is of no more than 18 digits: one of more is not written
     pub fn fits(&self) -> bool {
         self.0 > -Self::LIMIT && self.0 < Self::LIMIT
+    }
+
+    /// That of digits alone, with a point or not: of no more places than its own but for zeros, nor more than
+    /// 18 digits
+    pub fn parse(text: &str) -> Option<Self> {
+        let (negative, text) = match text.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, text),
+        };
+        let (whole, fraction) = match text.split_once('.') {
+            Some((whole, fraction)) if !fraction.is_empty() => (whole, fraction),
+            Some(_) => return None,
+            None => (text, ""),
+        };
+        if whole.is_empty() {
+            return None;
+        }
+        let places = PLACES as usize;
+        // As many places as its own, of zeros if there are not so many: and no more, but of zeros
+        let kept = fraction.bytes().chain(std::iter::repeat(b'0')).take(places);
+        let mut unscaled: i64 = 0;
+        for digit in whole.bytes().chain(kept) {
+            // Before it is of another digit, which may be more than an integer holds
+            if !digit.is_ascii_digit() || unscaled >= Self::LIMIT / 10 {
+                return None;
+            }
+            unscaled = unscaled * 10 + i64::from(digit - b'0');
+        }
+        if fraction.bytes().skip(places).any(|digit| digit != b'0') {
+            return None;
+        }
+        Some(Self(if negative { -unscaled } else { unscaled }))
     }
 }
 

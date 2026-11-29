@@ -14,6 +14,8 @@ import math
 from typing import Any
 
 from .. import schema as s
+from .._wire import _reaches
+from ..introspect import _tag
 from ..schema import SchemaError
 
 RUNTIME = "dataclass_native"
@@ -86,6 +88,109 @@ def identifier(name: str) -> str:
     return f"{name}_" if name in KEYWORDS else name
 
 
+WIRE = f"{RUNTIME}::msgpack"
+_WRITE = f"    fn write(&self, writer: &mut {WIRE}::Writer) -> Result<(), {WIRE}::Error> {{\n"
+_READ = f"    fn read(reader: &mut {WIRE}::Reader<'_>) -> {WIRE}::Read<Self> {{\n"
+# Of a union's member, by how it is written: what tells it, of what is next to be read
+_KINDS = {
+    "bool": "Bool",
+    "int": "Int",
+    "float": "Float",
+    "str": "Str",
+    "bin": "Bin",
+    "timestamp": "Timestamp",
+    "map": "Map",
+    "array": "Array",
+    "ref": "Reference",
+}
+
+
+def _bool(value: bool) -> str:
+    return "true" if value else "false"
+
+
+def _described(name: str) -> str:
+    """What data which is not one is said not to be: as Python names it"""
+    return (
+        "    fn described() -> String {\n"
+        f"        {_string(name)}.to_string()\n"
+        "    }\n\n"
+    )
+
+
+def _member_tag(member: s.Type) -> str:
+    """The tag of a union's member: that of what it is, if it is held out of line"""
+    return _tag(member.target if isinstance(member, s.Indirect) else member) or ""
+
+
+def _wire_union(
+    t: s.Union, members: tuple[s.Type, ...], name: str, variants: list[str]
+) -> str:
+    """How a union is written as msgpack, and read: as its member, which is told by its tag or by its kind"""
+    read = f"{WIRE}::Wire::read(reader)?"
+    mismatch = f"Err({WIRE}::Fault::Mismatch)"
+    if t.discriminated:
+        written = "".join(
+            f"            Self::{variant}(value) => {{\n"
+            "                writer.map(2);\n"
+            '                writer.str("t");\n'
+            f"                writer.str({_string(_member_tag(member))});\n"
+            '                writer.str("v");\n'
+            f"                {WIRE}::Wire::write(value, writer)\n"
+            "            }\n"
+            for variant, member in zip(variants, members, strict=True)
+        )
+        by_tag = "".join(
+            f"            {_string(_member_tag(member))} => Ok(Self::{variant}({read})),\n"
+            for variant, member in zip(variants, members, strict=True)
+        )
+        reading = (
+            "        reader.tagged(|reader, tag| match tag {\n"
+            f"{by_tag}"
+            f"            _ => {mismatch},\n"
+            "        })\n"
+        )
+    else:
+        written = "".join(
+            f"            Self::{variant}(value) => {WIRE}::Wire::write(value, writer),\n"
+            for variant in variants
+        )
+        # No two are written as the same kind of value, but those which are shared: which are told by their tags
+        by_kind = "".join(
+            f"            {WIRE}::Kind::{_KINDS[s.wire_kind(member)[0]]} => Ok(Self::{variant}({read})),\n"
+            for variant, member in zip(variants, members, strict=True)
+            if not isinstance(member, s.Shared)
+        )
+        by_tag = "".join(
+            f"                {_string(_member_tag(member))} => Ok(Self::{variant}({read})),\n"
+            for variant, member in zip(variants, members, strict=True)
+            if isinstance(member, s.Shared)
+        )
+        if by_tag:
+            by_kind += (
+                f"            {WIRE}::Kind::Reference => match reader.referred()? {{\n"
+                f"{by_tag}"
+                f"                _ => {mismatch},\n"
+                "            },\n"
+            )
+        reading = (
+            "        match reader.kind()? {\n"
+            f"{by_kind}"
+            f"            _ => {mismatch},\n"
+            "        }\n"
+        )
+    return (
+        f"impl {WIRE}::Wire for {name} {{\n"
+        f"    const BUNDLED: bool = {_bool(_reaches(t, set()))};\n\n"
+        f"{_WRITE}"
+        f"        match self {{\n{written}        }}\n"
+        "    }\n\n"
+        f"{_READ}{reading}"
+        "    }\n"
+        "}\n"
+    )
+
+
 def generate(schema: s.Schema) -> dict[str, str]:
     """The source of each module of the schema, and of each package they are in: by path from the output directory"""
     modules = set(schema.modules)
@@ -150,11 +255,28 @@ class _ModuleGenerator:
             f"{'    #[default]\n' if index == 0 else ''}    {identifier(m.name)} = {m.value},\n"
             for index, m in enumerate(enum.members)
         )
+        name = identifier(enum.name)
+        names = [(identifier(m.name), _string(m.name)) for m in enum.members]
+        written = "".join(f"            Self::{m} => {text},\n" for m, text in names)
+        read = "".join(f"            {text} => Ok(Self::{m}),\n" for m, text in names)
         return (
             "#[allow(non_camel_case_types, clippy::upper_case_acronyms)]\n"
             "#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]\n"
             f"#[repr({repr_})]\n"
-            f"pub enum {identifier(enum.name)} {{\n{members}}}\n"
+            f"pub enum {name} {{\n{members}}}\n\n"
+            "/// By the name of its member\n"
+            f"impl {WIRE}::Wire for {name} {{\n"
+            f"{_described(enum.name)}"
+            f"{_WRITE}"
+            f"        writer.str(match self {{\n{written}        }});\n"
+            "        Ok(())\n"
+            "    }\n\n"
+            f"{_READ}"
+            f"        match reader.str()? {{\n{read}"
+            f"            _ => Err({WIRE}::Fault::Mismatch),\n"
+            "        }\n"
+            "    }\n"
+            "}\n"
         )
 
     def __struct(self, struct: s.Struct) -> str:
@@ -172,6 +294,36 @@ class _ModuleGenerator:
                 else "Default::default()"
             )
             defaults.append(f"            {identifier(f.name)}: {value},\n")
+        of = _string(struct.name)
+        written, held, taken, made = [], [], [], []
+        for index, f in enumerate(struct.fields):
+            field, key = identifier(f.name), _string(f.name)
+            written.append(
+                f"        writer.str({key});\n"
+                f"        {WIRE}::Wire::write(&self.{field}, writer)?;\n"
+            )
+            held.append(f"            let mut field{index} = None;\n")
+            taken.append(
+                f"                    Some({key}) => reader.field({of}, {key}, &mut field{index})?,\n"
+            )
+            made.append(
+                f"                {field}: match field{index} {{\n"
+                "                    Some(read) => read,\n"
+                f"                    None => Self::default().{field},\n"
+                "                },\n"
+                if f.has_default
+                else f"                {field}: {WIRE}::Reader::required({of}, {key}, field{index})?,\n"
+            )
+        # One which is not frozen is not shared
+        record = (
+            ""
+            if struct.mutable
+            else (
+                f"\nimpl {WIRE}::Record for {name} {{\n"
+                f"    const TAG: &'static str = {_string(struct.tag)};\n"
+                "}\n"
+            )
+        )
         return (
             "#[derive(Debug, Clone, PartialEq)]\n"
             f"pub struct {name} {{\n{''.join(fields)}}}\n\n"
@@ -180,7 +332,29 @@ class _ModuleGenerator:
             "    fn default() -> Self {\n"
             f"        Self {{\n{''.join(defaults)}        }}\n"
             "    }\n"
+            "}\n\n"
+            "/// A map of its fields, by name: read in any order, one which is not written taking its default\n"
+            f"impl {WIRE}::Wire for {name} {{\n"
+            f"    const BUNDLED: bool = {_bool(_reaches(struct.ref, set()))};\n\n"
+            f"{_described(struct.name)}"
+            f"{_WRITE}"
+            f"        writer.map({len(struct.fields)});\n{''.join(written)}"
+            "        Ok(())\n"
+            "    }\n\n"
+            f"{_READ}"
+            "        reader.nested(|reader| {\n"
+            f"{''.join(held)}"
+            "            for _ in 0..reader.map()? {\n"
+            "                match reader.key()? {\n"
+            f"{''.join(taken)}"
+            "                    _ => reader.skip()?,\n"
+            "                }\n"
+            "            }\n"
+            f"            Ok(Self {{\n{''.join(made)}            }})\n"
+            "        })\n"
+            "    }\n"
             "}\n"
+            f"{record}"
         )
 
     def __path(self, module: str, name: str) -> str:
@@ -265,7 +439,7 @@ class _ModuleGenerator:
                 "    fn default() -> Self {\n"
                 f"        Self::{variants[0]}(Default::default())\n"
                 "    }\n"
-                "}\n"
+                "}\n\n" + _wire_union(t, members, name, variants)
             )
         return name
 

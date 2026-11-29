@@ -80,6 +80,31 @@ def test_common(sources):
                 GBP = 3,
             }
 
+            /// By the name of its member
+            impl dataclass_native::msgpack::Wire for Currency {
+                fn described() -> String {
+                    "Currency".to_string()
+                }
+
+                fn write(&self, writer: &mut dataclass_native::msgpack::Writer) -> Result<(), dataclass_native::msgpack::Error> {
+                    writer.str(match self {
+                        Self::USD => "USD",
+                        Self::EUR => "EUR",
+                        Self::GBP => "GBP",
+                    });
+                    Ok(())
+                }
+
+                fn read(reader: &mut dataclass_native::msgpack::Reader<'_>) -> dataclass_native::msgpack::Read<Self> {
+                    match reader.str()? {
+                        "USD" => Ok(Self::USD),
+                        "EUR" => Ok(Self::EUR),
+                        "GBP" => Ok(Self::GBP),
+                        _ => Err(dataclass_native::msgpack::Fault::Mismatch),
+                    }
+                }
+            }
+
             #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
             #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
             #[repr(i8)]
@@ -87,6 +112,29 @@ def test_common(sources):
                 #[default]
                 BUY = 0,
                 SELL = 1,
+            }
+
+            /// By the name of its member
+            impl dataclass_native::msgpack::Wire for Side {
+                fn described() -> String {
+                    "Side".to_string()
+                }
+
+                fn write(&self, writer: &mut dataclass_native::msgpack::Writer) -> Result<(), dataclass_native::msgpack::Error> {
+                    writer.str(match self {
+                        Self::BUY => "BUY",
+                        Self::SELL => "SELL",
+                    });
+                    Ok(())
+                }
+
+                fn read(reader: &mut dataclass_native::msgpack::Reader<'_>) -> dataclass_native::msgpack::Read<Self> {
+                    match reader.str()? {
+                        "BUY" => Ok(Self::BUY),
+                        "SELL" => Ok(Self::SELL),
+                        _ => Err(dataclass_native::msgpack::Fault::Mismatch),
+                    }
+                }
             }
 
             #[derive(Debug, Clone, PartialEq)]
@@ -103,6 +151,49 @@ def test_common(sources):
                         currency: Currency::USD,
                     }
                 }
+            }
+
+            /// A map of its fields, by name: read in any order, one which is not written taking its default
+            impl dataclass_native::msgpack::Wire for Money {
+                const BUNDLED: bool = false;
+
+                fn described() -> String {
+                    "Money".to_string()
+                }
+
+                fn write(&self, writer: &mut dataclass_native::msgpack::Writer) -> Result<(), dataclass_native::msgpack::Error> {
+                    writer.map(2);
+                    writer.str("amount");
+                    dataclass_native::msgpack::Wire::write(&self.amount, writer)?;
+                    writer.str("currency");
+                    dataclass_native::msgpack::Wire::write(&self.currency, writer)?;
+                    Ok(())
+                }
+
+                fn read(reader: &mut dataclass_native::msgpack::Reader<'_>) -> dataclass_native::msgpack::Read<Self> {
+                    reader.nested(|reader| {
+                        let mut field0 = None;
+                        let mut field1 = None;
+                        for _ in 0..reader.map()? {
+                            match reader.key()? {
+                                Some("amount") => reader.field("Money", "amount", &mut field0)?,
+                                Some("currency") => reader.field("Money", "currency", &mut field1)?,
+                                _ => reader.skip()?,
+                            }
+                        }
+                        Ok(Self {
+                            amount: dataclass_native::msgpack::Reader::required("Money", "amount", field0)?,
+                            currency: match field1 {
+                                Some(read) => read,
+                                None => Self::default().currency,
+                            },
+                        })
+                    })
+                }
+            }
+
+            impl dataclass_native::msgpack::Record for Money {
+                const TAG: &'static str = "schemas.common.Money";
             }
             """
         )
@@ -225,6 +316,7 @@ _PROGRAM = """
 #[allow(dead_code)]
 mod schemas;
 
+use dataclass_native::msgpack::{from_msgpack, to_msgpack};
 use dataclass_native::{Array, Date, Decimal, Mutable, MutableArray, Ordered, Shared, Uuid};
 use schemas::arrays::{Curve, Surface};
 use schemas::common::{Currency, Money, Party, Side};
@@ -290,6 +382,28 @@ fn main() {
     let same = path.clone();
     path.points.write()[0] = 5.0;
     assert!(same.points.read()[0] == 5.0 && same == path);
+
+    // As msgpack, with no Python: as WIRE_FORMAT.md has it, and read back as what was written
+    let money = Money { amount: 1.5, currency: Currency::EUR };
+    let data = to_msgpack(&money).unwrap();
+    assert_eq!(data[..9], [0x82, 0xa6, b'a', b'm', b'o', b'u', b'n', b't', 0xcb]);
+    assert_eq!((data.len(), from_msgpack::<Money>(&data).unwrap()), (30, money));
+    assert_eq!(from_msgpack::<Money>(&data[..12]).unwrap_err().0, "msgpack data is truncated");
+    assert_eq!(from_msgpack::<Money>(&[0x80]).unwrap_err().0, "Money cannot be read: no amount");
+    assert_eq!(from_msgpack::<Money>(&[0x90]).unwrap_err().0, "The data is not a Money, as written");
+    for kinds in [Kinds::default(), Kinds { number: KindsNumber::Str("x".to_string()), ..Kinds::default() }] {
+        assert_eq!(from_msgpack::<Kinds>(&to_msgpack(&kinds).unwrap()).unwrap(), kinds);
+    }
+    assert_eq!(from_msgpack::<Everything>(&to_msgpack(&keyed).unwrap()).unwrap(), keyed);
+    assert_eq!(from_msgpack::<Curve>(&to_msgpack(&curve).unwrap()).unwrap(), curve);
+    assert_eq!(from_msgpack::<Surface>(&to_msgpack(&surface).unwrap()).unwrap(), surface);
+    assert_eq!(from_msgpack::<Path>(&to_msgpack(&path).unwrap()).unwrap(), path);
+    // What is shared is written once, and is still shared when it is read
+    let last = Shared::new(Link { name: "b".to_string(), next: None });
+    let first = Link { name: "a".to_string(), next: Some(last.clone()) };
+    let both = (Shared::new(first.clone()), last.clone());
+    let read: (Shared<Link>, Shared<Link>) = from_msgpack(&to_msgpack(&both).unwrap()).unwrap();
+    assert!(read == both && Shared::ptr_eq(read.0.next.as_ref().unwrap(), &read.1));
 
     println!("ok");
 }
