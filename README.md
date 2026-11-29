@@ -6,21 +6,24 @@ Why do this? I'm glad you asked! This approach solves several problems I've wres
 
 1. Pythonic data classes, which interact nicely with pyright and other static checkers
 2. Idiomatic generated classes/structs in C++ and Rust, which integrate well with native code
-2. Ability to run the python code without code generation steps
-3. No-copy semantics when interacting with native code
+3. Ability to run the python code without code generation steps
+4. No-copy semantics when interacting with native code
 
 Protobufs fail on points 1. and 2., produce hideous python and require you to distribute the protobuf definitions.
 
 AVRO is a bit more friendly but generates its classes dynamically which fails point 1.
 
 dataclass-native provides ways to generate native C++ and Rust structs, whose storage the Python classes use directly.
-Descriptors replace the dataclass attributes which marshal the values into in the native classes. The initial implementation of these was in
-python but they have been superceded by native implementations for performance reasons.
+Descriptors replace the dataclass attributes which marshal the values into the native classes. The initial implementation of these was in
+python but they have been superseded by native implementations for performance reasons.
 
 Serialisation to JSON, msgpack and arrow is supported in python, Rust and C++. Going from arrow to parquet is a simple step, illustrated
 in the examples.
 
-**Status:** early. Caveat Emptor. Tests cover forseeable edge cases but there are naturally some compromises: see
+Write your object model using standard python dataclasses. Annotate with `@native`. Let dataclass-native generate you the
+C++ and Rust structs to use in your native code. Invoke native code taking your dataclasses using `@native_function`.
+
+**Status:** early. Caveat Emptor. Tests cover foreseeable edge cases but there are naturally some compromises: see
 [DESIGN.md](DESIGN.md).
 
 ## Defining a schema
@@ -80,7 +83,7 @@ class Trade:
 
 Classes are best frozen. One which is not may have its fields set, and what holds it holds that object, not a copy
 of it, as in Python: `order.customer.name = "Ann"` changes the customer. Its containers are still immutable, so are
-set whole.
+set whole. See [Frozen or not](#frozen-or-not).
 
 Containers are `tuple[T, ...]`, `tuple[A, B]`, `frozenset[T]` and `Mapping[K, V]`.
 
@@ -95,6 +98,35 @@ needs numpy: install `dataclass-native[numpy]`.
 
 A class may also be a pydantic dataclass (`pydantic.dataclasses.dataclass(frozen=True)`), to validate and convert
 what its objects are made from. pydantic's `BaseModel` is not supported, it does unfortunate things like setting `__dict__` directly on objects and has complicated (and rather ugly) code in `__setattr__` etc, which interferes with the descriptors. `BaseModel` and descriptors are generally unhappy bedfellows.
+
+### Frozen or not
+
+A class may be frozen (`@dataclass(frozen=True)`) or not. Frozen is the better default: the differences are
+mostly of what the objects mean, not of speed.
+
+| | Frozen | Not frozen |
+|---|---|---|
+| Its fields | Set once, when it is made | May be set at any time |
+| Held by another object | By value: natively, within the struct which holds it | By reference: what holds it holds that object, and sees what is set on it |
+| Read from a field | A view of it within a frozen object, without copying. A copy, if what holds it is not frozen | The object which was given, itself |
+| `Shared[...]` | May be, so that it is written once, and is still shared when read | May not be. It is written wherever it is held, so what was one object is read back as several |
+| Hash | As a dataclass has | None |
+| Numpy arrays | Read-only | May be written to |
+| An object which holds itself | Cannot be | Can be, but is then not written as msgpack or JSON |
+| Natively | A plain struct | A struct behind a reference-counted pointer: in Rust also behind a lock |
+
+Either kind may hold the other, and both are compared by value. The containers of both are immutable: a tuple of
+a class which is not frozen is set whole, though its objects may themselves be set.
+
+In speed there is little between them. Setting a field costs about what reading one does, and making an object
+about the same of either kind: see [Performance](#performance). Reading an object from a field, in nanoseconds,
+measured as there:
+
+| Read | C++ | Rust |
+|---|---:|---:|
+| A frozen object from a frozen one | 148 | 166 |
+| A frozen object from one which is not, which is a copy | 179 | 216 |
+| An object which is not frozen, which is the object given | 97 | 157 |
 
 ## Generating C++
 
