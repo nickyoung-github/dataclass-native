@@ -9,13 +9,13 @@ use pyo3::buffer::{Element, PyBuffer};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{
-    PyBool, PyBytes, PyDate, PyDateAccess, PyDateTime, PyDelta, PyDeltaAccess, PyDict, PyFloat, PyFrozenSet, PyInt,
-    PyList, PySet, PyString, PyTime, PyTimeAccess, PyTuple, PyTzInfo, PyTzInfoAccess,
+    PyBool, PyBytes, PyCFunction, PyDate, PyDateAccess, PyDateTime, PyDelta, PyDeltaAccess, PyDict, PyFloat,
+    PyFrozenSet, PyInt, PyList, PyModule, PySet, PyString, PyTime, PyTimeAccess, PyTuple, PyTzInfo, PyTzInfoAccess,
 };
 use pyo3::ffi;
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{c_int, c_void};
+use std::ffi::{c_int, c_void, CStr, CString};
 use std::sync::Arc;
 
 /// A type which a field may be of: what the extension gives Python of it, and takes from Python for it
@@ -23,6 +23,11 @@ pub trait Native: Sized {
     fn to_native<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>>;
 
     fn from_native(value: &Bound<'_, PyAny>) -> PyResult<Self>;
+
+    /// As to_native, of what is not kept: so not of a copy of it, where that would be of one
+    fn into_native<'py>(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        self.to_native(py)
+    }
 
     /// Whether a value is of its kind, where that is quicker to tell than to read it: by which a union tells which
     /// of its members not to try
@@ -442,6 +447,13 @@ impl<T: Native> Native for Option<T> {
             T::from_native(value).map(Some)
         }
     }
+
+    fn into_native<'py>(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        match self {
+            Some(value) => value.into_native(py),
+            None => Ok(py.None().into_bound(py)),
+        }
+    }
 }
 
 /// A list, which Python makes a tuple of: from a list or a tuple
@@ -459,6 +471,11 @@ impl<T: Native> Native for Vec<T> {
         } else {
             Err(not_a(value, "a tuple"))
         }
+    }
+
+    fn into_native<'py>(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let items = self.into_iter().map(|item| item.into_native(py)).collect::<PyResult<Vec<_>>>()?;
+        Ok(PyList::new(py, items)?.into_any())
     }
 
     fn is_native(value: &Bound<'_, PyAny>) -> bool {
@@ -562,6 +579,17 @@ impl<T: Frozen> Native for Arc<T> {
 
     fn from_native(value: &Bound<'_, PyAny>) -> PyResult<Self> {
         Ok(T::unwrap(value)?.shared())
+    }
+}
+
+/// A frozen struct where it is, which is not copied: as what a function takes of one
+impl<T: Frozen> Native for Held<T> {
+    fn to_native<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        T::wrap(py, self.clone())
+    }
+
+    fn from_native(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        T::unwrap(value)
     }
 }
 
@@ -683,3 +711,110 @@ impl<T: Number, const N: usize> Native for MutableArray<T, N> {
         MutableArray::new(numbers, shape).ok_or_else(|| not_a(value, "an array of its shape"))
     }
 }
+
+/// Adds a function of Rust to an extension module, for the @native_function of its name to call. It takes and
+/// gives what fields may be of, each as a field is: so a frozen class as its struct, which is copied, or as a
+/// `Shared` or a `Held` of it, which is not. It may give a `Result`, whose error Python raises.
+pub fn function<Taken, F: Function<Taken>>(module: &Bound<'_, PyModule>, name: &str, function: F) -> PyResult<()> {
+    // Kept for as long as the function is, which is as long as the process
+    let named: &'static CStr = Box::leak(CString::new(name)?.into_boxed_c_str());
+    let called = move |taken: &Bound<'_, PyTuple>, _: Option<&Bound<'_, PyDict>>| function.call(taken);
+    module.add(name, PyCFunction::new_closure(module.py(), Some(named), None, called)?)
+}
+
+/// A function of Rust which Python may call: one of up to 8 arguments
+pub trait Function<Taken>: Send + Sync + 'static {
+    fn call(&self, taken: &Bound<'_, PyTuple>) -> PyResult<Py<PyAny>>;
+}
+
+/// What a function gives: a value, or a Result of one
+pub trait Returned {
+    fn returned(self, py: Python<'_>) -> PyResult<Py<PyAny>>;
+}
+
+impl<T: Native> Returned for T {
+    fn returned(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        Ok(self.into_native(py)?.unbind())
+    }
+}
+
+impl<T: Native, E: Raised> Returned for Result<T, E> {
+    fn returned(self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.map_err(Raised::raised)?.returned(py)
+    }
+}
+
+/// The error of a function, as what Python raises: a ValueError of what it says, if it is not one of Python's
+pub trait Raised {
+    fn raised(self) -> PyErr;
+}
+
+impl Raised for PyErr {
+    fn raised(self) -> PyErr {
+        self
+    }
+}
+
+macro_rules! raised {
+    ($($error:ty),*) => {$(
+        impl Raised for $error {
+            fn raised(self) -> PyErr {
+                PyValueError::new_err(self.to_string())
+            }
+        }
+    )*};
+}
+
+raised!(String, &str, Box<dyn std::error::Error>, Box<dyn std::error::Error + Send + Sync>);
+
+/// Nothing, which is None
+impl Native for () {
+    fn to_native<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        Ok(py.None().into_bound(py))
+    }
+
+    fn from_native(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        if value.is_none() {
+            Ok(())
+        } else {
+            Err(not_a(value, "None"))
+        }
+    }
+}
+
+fn incompatible(what: String) -> PyErr {
+    PyTypeError::new_err(format!("incompatible function arguments: {what}"))
+}
+
+fn argument<T: Native>(taken: &Bound<'_, PyTuple>, index: usize) -> PyResult<T> {
+    T::from_native(&taken.get_item(index)?)
+        .map_err(|error| incompatible(format!("argument {}: {}", index + 1, error.value(taken.py()))))
+}
+
+macro_rules! function {
+    ($count:literal: $($name:ident $index:tt),*) => {
+        impl<Called, Given, $($name),*> Function<($($name,)*)> for Called
+        where
+            Called: Fn($($name),*) -> Given + Send + Sync + 'static,
+            Given: Returned,
+            $($name: Native,)*
+        {
+            fn call(&self, taken: &Bound<'_, PyTuple>) -> PyResult<Py<PyAny>> {
+                if taken.len() != $count {
+                    return Err(incompatible(format!("{} given, of {}", taken.len(), $count)));
+                }
+                self($(argument::<$name>(taken, $index)?),*).returned(taken.py())
+            }
+        }
+    };
+}
+
+function!(0:);
+function!(1: A 0);
+function!(2: A 0, B 1);
+function!(3: A 0, B 1, C 2);
+function!(4: A 0, B 1, C 2, D 3);
+function!(5: A 0, B 1, C 2, D 3, E 4);
+function!(6: A 0, B 1, C 2, D 3, E 4, F 5);
+function!(7: A 0, B 1, C 2, D 3, E 4, F 5, G 6);
+function!(8: A 0, B 1, C 2, D 3, E 4, F 5, G 6, H 7);

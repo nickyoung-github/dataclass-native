@@ -164,8 +164,7 @@ fn init(extension: &Bound<'_, PyModule>) -> PyResult<()> {
 
 Built as an extension module (`crate-type = ["cdylib"]`) and placed in the package as `_native`, the classes of
 `my_schemas` are then bound to the Rust structs as they would be to those of C++. Rust does not yet serialise
-them, which Python does for it, nor have functions called from Python; and an example built with maturin is
-to come.
+them, which Python does for it, and an example built with maturin is to come.
 
 ## Storing Python objects in the structs
 
@@ -239,6 +238,25 @@ def rating(trade: Trade) -> int:
 `rating(trade)` then calls the C++ function with the struct in which the trade's fields are stored, without copying
 it. A struct which C++ returns likewise becomes the object of the return annotation. The body is the function's
 Python implementation, which is what runs in `pure` mode. See [examples/functions](examples/functions).
+
+A function of Rust is called likewise. It is added to the extension which holds the classes, `my_schemas._native`,
+which is then what its `@native_function` names:
+
+```rust
+use dataclass_native::python::{function, Held};
+
+fn rating(trade: &Trade) -> i32 { ... }   // Plain Rust, knowing nothing of Python
+
+#[pymodule(name = "_native")]
+fn init(extension: &Bound<'_, PyModule>) -> PyResult<()> {
+    my_schemas_native::register(extension)?;
+    // A Held is the struct in which the trade's fields are stored, not a copy of it
+    function(extension, "rating", |trade: Held<Trade>| rating(&trade))
+}
+```
+
+What it takes and gives are what fields may be of. If it gives a `Result`, Python raises its error: as a
+`ValueError`, if it is not an exception of pyo3's.
 
 ## Serialising
 
