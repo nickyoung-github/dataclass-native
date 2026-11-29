@@ -239,6 +239,10 @@ auto tables = dataclass_native::arrow::to_arrow<Trade>(std::span<const Trade>(tr
 // tables.root.schema and tables.root.array: an ArrowSchema and an ArrowArray
 ```
 
+Parquet files are written from them, in C++, by an Arrow library which you link: the
+[parquet example](examples/parquet) does so with Arrow C++, writing and reading the files which `to_parquet` and
+`from_parquet` do.
+
 ## Modes
 
 `DATACLASS_NATIVE_MODE` is one of:
@@ -254,8 +258,8 @@ A binding built from another version of its class raises in `strict` and `mixed`
 
 ## Examples
 
-[examples](examples) has projects to copy from, each built by scikit-build-core: a schema stored natively, and one
-with C++ functions.
+[examples](examples) has projects to copy from: a schema stored natively and one with C++ functions, each built by
+scikit-build-core, and a C++ program which writes Parquet files with Arrow C++.
 
 ## Development
 
