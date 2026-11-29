@@ -1,7 +1,7 @@
 //! Between the types of this crate and what a Python extension gives of them to Python: as nanobind does of those
 //! of C++. The generated bindings use it for each field of a struct.
 
-use crate::msgpack;
+use crate::{date_of, days_of, json, msgpack};
 use crate::{
     Array, Bytes, Date, DateTime, Decimal, Indirect, Mutable, MutableArray, NaiveDateTime, Ordered, TimeDelta,
     TimeOfDay, Uuid,
@@ -273,26 +273,6 @@ impl Native for Bytes {
 }
 
 const DAY: i64 = 86_400_000_000;
-
-/// The days since 1970-01-01 of a date, and the year, month and day of that many
-fn days_of(year: i64, month: i64, day: i64) -> i64 {
-    let year = year - i64::from(month <= 2);
-    let era = year.div_euclid(400);
-    let of_era = year - era * 400;
-    let of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
-    era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468
-}
-
-fn date_of(days: i64) -> (i64, i64, i64) {
-    let days = days + 719_468;
-    let era = days.div_euclid(146_097);
-    let of_era = days - era * 146_097;
-    let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
-    let of_year = of_era - (365 * year + year / 4 - year / 100);
-    let shifted = (5 * of_year + 2) / 153;
-    let month = if shifted < 10 { shifted + 3 } else { shifted - 9 };
-    (year + era * 400 + i64::from(month <= 2), month, of_year - (153 * shifted + 2) / 5 + 1)
-}
 
 /// A date and a time of day, as microseconds since 1970-01-01T00:00: and Python's datetime of that, in a timezone
 /// or none
@@ -941,4 +921,24 @@ pub fn to_msgpack<'py, T: msgpack::Wire>(py: Python<'py>, value: &T) -> PyResult
 
 pub fn from_msgpack<T: msgpack::Wire>(data: &[u8]) -> PyResult<T> {
     msgpack::from_msgpack(data).map_err(|error| PyValueError::new_err(error.0))
+}
+
+/// A struct as JSON, and one read from it: what the class of each has as `__json__` and `__from_json__`, which
+/// dataclass_native's to_json and from_json call
+pub fn to_json<'py, T: json::Form>(py: Python<'py>, value: &T) -> PyResult<Bound<'py, PyBytes>> {
+    match json::to_json(value) {
+        Ok(data) => Ok(PyBytes::new(py, &data)),
+        Err(error) => Err(PyValueError::new_err(error.to_string())),
+    }
+}
+
+pub fn from_json<T: json::Form>(of: &str, data: &[u8]) -> PyResult<T> {
+    json::from_json(data).map_err(|error| {
+        // Whether it is what was read which is wrong, or that it is not of the type: as serde says which
+        PyValueError::new_err(if error.is_data() {
+            format!("The data is not a {of}, as written: {error}")
+        } else {
+            format!("The data is not JSON: {error}")
+        })
+    })
 }

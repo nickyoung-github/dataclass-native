@@ -13,6 +13,7 @@ by pyo3: as dataclass_native.backends.bindings does for C++, by nanobind.
 from collections import defaultdict
 
 from .. import schema as s
+from .cpp import in_json
 from .rust import KEYWORDS, RUNTIME, _ModuleGenerator, identifier
 from .rust import generate as generate_structs
 
@@ -65,7 +66,8 @@ def _package(schema: s.Schema, package: str, modules: list[s.Module]) -> str:
             f"//! them to an extension module, which is to be {package}._native\n"
             "#![allow(non_camel_case_types, non_snake_case, non_upper_case_globals, clippy::all)]\n\n"
             f"use {RUNTIME}::python::{{\n"
-            "    from_msgpack, maker, member, to_msgpack, Changing, Fields, Frozen, Held, Native, Told,\n"
+            "    from_json, from_msgpack, maker, member, to_json, to_msgpack, Changing, Fields, Frozen, Held, Native,\n"
+            "    Told,\n"
             "};\n"
             f"use {RUNTIME}::Mutable;\n"
             "use pyo3::exceptions::PyTypeError;\n"
@@ -85,7 +87,7 @@ def _package(schema: s.Schema, package: str, modules: list[s.Module]) -> str:
         for name, (variants, members) in generator.unions.items():
             parts.append(_union(_plain(module.name, name), variants, members))
         for struct in module.structs:
-            parts.append(_struct(struct))
+            parts.append(_struct(struct, in_json(schema, struct.ref)))
             added.append(_class(struct.module, struct.name))
             hashes.append((struct.name, s.schema_hash(struct)))
             structs.append((struct.name, added[-1]))
@@ -204,7 +206,7 @@ def _union(plain: str, variants: list[str], members: tuple[s.Type, ...]) -> str:
     )
 
 
-def _struct(struct: s.Struct) -> str:
+def _struct(struct: s.Struct, in_json: bool) -> str:
     plain, name = _plain(struct.module, struct.name), _class(struct.module, struct.name)
     if struct.mutable:
         held, trait, read, written = (
@@ -256,6 +258,21 @@ def _struct(struct: s.Struct) -> str:
         registered.append(
             f'        fields.{kind}::<{plain}, _>("{f.name}", |held| &held.{field}, |held| &mut held.{field})?;\n'
         )
+    # Not if a union it may hold has members which cannot be told apart in JSON
+    json = (
+        (
+            "    /// As JSON, and one read from it: by serde, as the crate's json has it\n"
+            "    fn __json__<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {\n"
+            f"        to_json(py, &*{read})\n"
+            "    }\n\n"
+            "    #[staticmethod]\n"
+            "    fn __from_json__(data: &[u8]) -> PyResult<Self> {\n"
+            f'        Ok(Self({held.partition("<")[0]}::new(from_json("{struct.name}", data)?)))\n'
+            "    }\n\n"
+        )
+        if in_json
+        else ""
+    )
     write = (
         ""
         if struct.mutable
@@ -304,6 +321,7 @@ def _struct(struct: s.Struct) -> str:
         "    fn __from_msgpack__(data: &[u8]) -> PyResult<Self> {\n"
         f"        Ok(Self({held.partition('<')[0]}::new(from_msgpack(data)?)))\n"
         "    }\n\n"
+        f"{json}"
         "    /// As what it holds is: so that one made anew for the same struct is found to be of it\n"
         "    fn __hash__(&self) -> usize {\n"
         "        self.0.address()\n"

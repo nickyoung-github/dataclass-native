@@ -105,6 +105,64 @@ def test_common(sources):
                 }
             }
 
+            dataclass_native::json! {
+                impl dataclass_native::json::Form for Currency {
+                    fn ser<S: dataclass_native::json::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                        match self {
+                            Self::USD => serializer.serialize_i64(1),
+                            Self::EUR => serializer.serialize_i64(2),
+                            Self::GBP => serializer.serialize_i64(3),
+                        }
+                    }
+
+                    fn de<'de, D: dataclass_native::json::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                        deserializer.deserialize_any(CurrencyMember(false))
+                    }
+
+                    fn de_key<'de, D: dataclass_native::json::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                        deserializer.deserialize_any(CurrencyMember(true))
+                    }
+                }
+
+                /// Reads a member: as a key, if it is one
+                struct CurrencyMember(bool);
+
+                impl dataclass_native::json::serde::de::Visitor<'_> for CurrencyMember {
+                    type Value = Currency;
+
+                    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        formatter.write_str("a Currency")
+                    }
+
+                    fn visit_str<E: dataclass_native::json::serde::de::Error>(self, text: &str) -> Result<Currency, E> {
+                        match text {
+                            "1" if self.0 => Ok(Currency::USD),
+                            "2" if self.0 => Ok(Currency::EUR),
+                            "3" if self.0 => Ok(Currency::GBP),
+                            _ => Err(E::invalid_value(dataclass_native::json::serde::de::Unexpected::Str(text), &self)),
+                        }
+                    }
+
+                    fn visit_i64<E: dataclass_native::json::serde::de::Error>(self, value: i64) -> Result<Currency, E> {
+                        match value {
+                            1 => Ok(Currency::USD),
+                            2 => Ok(Currency::EUR),
+                            3 => Ok(Currency::GBP),
+                            _ => Err(E::invalid_value(dataclass_native::json::serde::de::Unexpected::Signed(value), &self)),
+                        }
+                    }
+
+                    fn visit_u64<E: dataclass_native::json::serde::de::Error>(self, value: u64) -> Result<Currency, E> {
+                        match i64::try_from(value) {
+                            Ok(value) => dataclass_native::json::serde::de::Visitor::visit_i64(self, value),
+                            Err(_) => Err(E::invalid_value(dataclass_native::json::serde::de::Unexpected::Unsigned(value), &self)),
+                        }
+                    }
+                }
+
+                dataclass_native::serde_by_form!([] Currency);
+            }
+
             #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
             #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
             #[repr(i8)]
@@ -135,6 +193,46 @@ def test_common(sources):
                         _ => Err(dataclass_native::msgpack::Fault::Mismatch),
                     }
                 }
+            }
+
+            dataclass_native::json! {
+                impl dataclass_native::json::Form for Side {
+                    fn ser<S: dataclass_native::json::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                        match self {
+                            Self::BUY => serializer.serialize_str("buy"),
+                            Self::SELL => serializer.serialize_str("sell"),
+                        }
+                    }
+
+                    fn de<'de, D: dataclass_native::json::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                        deserializer.deserialize_any(SideMember(false))
+                    }
+
+                    fn de_key<'de, D: dataclass_native::json::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                        deserializer.deserialize_any(SideMember(true))
+                    }
+                }
+
+                /// Reads a member: as a key, if it is one
+                struct SideMember(bool);
+
+                impl dataclass_native::json::serde::de::Visitor<'_> for SideMember {
+                    type Value = Side;
+
+                    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        formatter.write_str("a Side")
+                    }
+
+                    fn visit_str<E: dataclass_native::json::serde::de::Error>(self, text: &str) -> Result<Side, E> {
+                        match text {
+                            "buy" => Ok(Side::BUY),
+                            "sell" => Ok(Side::SELL),
+                            _ => Err(E::invalid_value(dataclass_native::json::serde::de::Unexpected::Str(text), &self)),
+                        }
+                    }
+                }
+
+                dataclass_native::serde_by_form!([] Side);
             }
 
             #[derive(Debug, Clone, PartialEq)]
@@ -194,6 +292,53 @@ def test_common(sources):
 
             impl dataclass_native::msgpack::Record for Money {
                 const TAG: &'static str = "schemas.common.Money";
+            }
+
+            dataclass_native::json! {
+                impl dataclass_native::json::Form for Money {
+                    fn ser<S: dataclass_native::json::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                        use dataclass_native::json::serde::ser::SerializeMap;
+                        let mut map = serializer.serialize_map(Some(2))?;
+                        map.serialize_entry("amount", &dataclass_native::json::Ser(&self.amount))?;
+                        map.serialize_entry("currency", &dataclass_native::json::Ser(&self.currency))?;
+                        map.end()
+                    }
+
+                    fn de<'de, D: dataclass_native::json::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                        struct Fields;
+
+                        impl<'de> dataclass_native::json::serde::de::Visitor<'de> for Fields {
+                            type Value = Money;
+
+                            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                                formatter.write_str("a Money")
+                            }
+
+                            fn visit_map<A: dataclass_native::json::serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Money, A::Error> {
+                                let mut field0 = None;
+                                let mut field1 = None;
+                                while let Some(key) = map.next_key_seed(dataclass_native::json::Named(&["amount", "currency"]))? {
+                                    match key {
+                                        Some(0) => dataclass_native::json::field(&mut map, "amount", &mut field0)?,
+                                        Some(1) => dataclass_native::json::field(&mut map, "currency", &mut field1)?,
+                                        _ => dataclass_native::json::ignored(&mut map)?,
+                                    }
+                                }
+                                Ok(Money {
+                                    amount: dataclass_native::json::required("amount", field0)?,
+                                    currency: match field1 {
+                                        Some(read) => read,
+                                        None => Money::default().currency,
+                                    },
+                                })
+                            }
+                        }
+
+                        deserializer.deserialize_map(Fields)
+                    }
+                }
+
+                dataclass_native::serde_by_form!([] Money);
             }
             """
         )
@@ -405,14 +550,42 @@ fn main() {
     let read: (Shared<Link>, Shared<Link>) = from_msgpack(&to_msgpack(&both).unwrap()).unwrap();
     assert!(read == both && Shared::ptr_eq(read.0.next.as_ref().unwrap(), &read.1));
 
+    #[cfg(feature = "json")]
+    json(&keyed, &curve, &surface, &path, &first);
     println!("ok");
+}
+
+/// As JSON, by serde: as JSON_FORMAT.md has it, and read back as what was written
+#[cfg(feature = "json")]
+fn json(keyed: &Everything, curve: &Curve, surface: &Surface, path: &Path, link: &Link) {
+    use dataclass_native::json::{from_json, to_json};
+
+    let money = Money { amount: 1.5, currency: Currency::EUR };
+    assert_eq!(to_json(&money).unwrap(), br#"{"amount":1.5,"currency":2}"#);
+    assert_eq!(from_json::<Money>(br#" {"currency": 2, "other": [1], "amount": 15e-1} "#).unwrap(), money);
+    assert!(from_json::<Money>(br#"{"currency": 2}"#).unwrap_err().to_string().contains("missing field `amount`"));
+    // A float as Python writes it, and one which is not finite as a string
+    let floats = (1e-5, 1e16, 1.5e300, 100.0, f64::NAN, f64::NEG_INFINITY);
+    assert_eq!(to_json(&floats).unwrap(), br#"[1e-05,1e+16,1.5e+300,100.0,"NaN","-Infinity"]"#);
+    for kinds in [Kinds::default(), Kinds { number: KindsNumber::Str("x".to_string()), ..Kinds::default() }] {
+        assert_eq!(from_json::<Kinds>(&to_json(&kinds).unwrap()).unwrap(), kinds);
+    }
+    assert_eq!(from_json::<Everything>(&to_json(keyed).unwrap()).unwrap(), *keyed);
+    assert_eq!(from_json::<Curve>(&to_json(curve).unwrap()).unwrap(), *curve);
+    assert_eq!(from_json::<Surface>(&to_json(surface).unwrap()).unwrap(), *surface);
+    assert_eq!(from_json::<Path>(&to_json(path).unwrap()).unwrap(), *path);
+    // What is shared is written where it is held, so is not shared when it is read
+    assert_eq!(to_json(link).unwrap(), br#"{"name":"a","next":{"name":"b","next":null}}"#);
+    assert_eq!(from_json::<Link>(&to_json(link).unwrap()).unwrap(), *link);
 }
 """
 
 
 @needs_cargo
-def test_cargo_compiles_it(sources):
-    """With warnings as errors, and it holds what it is to: with no crate but dataclass-native's own"""
+@pytest.mark.parametrize("features", [(), ("--features", "json")])
+def test_cargo_compiles_it(sources, features):
+    """With warnings as errors, and it holds what it is to: with no crate but dataclass-native's own, which has
+    serde only with its feature json"""
     # Kept between runs, so that only what has changed is built
     crate = BUILD / "crate"
     shutil.rmtree(crate / "src", ignore_errors=True)
@@ -429,6 +602,9 @@ def test_cargo_compiles_it(sources):
             version = "0.0.0"
             edition = "2021"
 
+            [features]
+            json = ["dataclass_native/json"]
+
             [dependencies]
             dataclass_native = {{ path = "{rust_dir().as_posix()}" }}
             """
@@ -436,7 +612,7 @@ def test_cargo_compiles_it(sources):
         encoding="utf-8",
     )
     result = subprocess.run(
-        ["cargo", "run", "--quiet"],
+        ["cargo", "run", "--quiet", *features],
         cwd=crate,
         capture_output=True,
         text=True,

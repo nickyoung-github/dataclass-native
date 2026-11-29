@@ -268,7 +268,16 @@ the structs, by [pyo3](https://pyo3.rs), as nanobind does in those of C++.
   bundle, which the schema tells. It reads where C++ does: a struct's map in one pass, in whatever order, and a
   bundle's shared objects from where they are when first referred to.
 
-Not yet in Rust, so done by Python for what is held in it: JSON and Arrow.
+- JSON is by [serde](https://serde.rs), with the crate's feature `json`: so the structs are also what a Rust
+  program gives any other format of serde's. The generated code is within the crate's macro `json!`, which is
+  of nothing without the feature, so that the crate still depends on nothing without it. It implements the
+  crate's `Form` for each struct, enum and union, and serde's `Serialize` and `Deserialize` by that: not by
+  serde's `derive`, as what the format has of a float which is not finite, or of bytes, it has wherever one is,
+  as within a tuple. A plain union is read by the kind of value serde says is next, and of a string by which of
+  its members reads it. serde_json is given a formatter which writes a float as Python does, so the text is
+  that of Python and C++, though it need not be. What is rejected is said as serde says it.
+
+Not yet in Rust, so done by Python for what is held in it: Arrow.
 
 ## Python runtime
 
@@ -430,8 +439,8 @@ what an object is made from, before the native class checks it.
    depends on nothing; and Python's objects stored in the structs, as they are in those of C++, by an extension
    generated for pyo3, with arrays which share their numbers with numpy; and functions written in Rust,
    called as those of C++ are, and fields read and set by descriptors of the extension's own, as those of
-   C++ are; and msgpack. To come: JSON and Arrow in Rust, which Python does until then; and an example built
-   with maturin.
+   C++ are; and msgpack, and JSON by serde. To come: Arrow in Rust, which Python does until then; and an
+   example built with maturin.
 6. **Done:** classes which are not frozen, whose fields may be set, held by reference, and whose arrays may be
    written to. To come: lists.
 7. JSON. The aim is that pydantic's `TypeAdapter` reads what this writes, and this reads what it writes: not that

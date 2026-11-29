@@ -1,9 +1,10 @@
 # dataclass-native: JSON format
 
 How a value of a schema type is written as JSON. The aim is that [pydantic](https://docs.pydantic.dev) reads what
-this writes, and that this reads what pydantic writes: not that the two write the same text. Python and C++
-implement it, and do write the same text as each other. The Python one is the reference: where this document and
-it disagree, one of them has a bug.
+this writes, and that this reads what pydantic writes: not that the two write the same text. Python, C++ and
+Rust implement it, Rust by [serde](https://serde.rs). What is asked of them is likewise that each reads what the
+others write: they do also write the same text as each other, but need not. The Python one is the reference:
+where this document and it disagree, one of them has a bug.
 
 A reader is given the type it is to read, as with [msgpack](WIRE_FORMAT.md).
 
@@ -93,6 +94,9 @@ others.
 - A Decimal is read as in msgpack: from digits alone, of up to 18 in all, of other decimal places than the
   field's if no digit but a zero is lost.
 - An array of a `frozenset` with an element twice is rejected, and the elements may be in any order.
+
+Rust reads as serde does, which is otherwise of what none of them writes: `-0` is not an integer to it, and is
+the float `-0.0`; and the text of a number which is a key may have no spaces about it, as Python allows.
 
 ## With pydantic
 
