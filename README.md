@@ -149,6 +149,19 @@ let data: Vec<u8> = to_msgpack(&trade)?;
 let trade: Trade = from_msgpack(&data)?;
 ```
 
+With the crate's feature `json` they are also [serde](https://serde.rs)'s: each is `Serialize` and
+`Deserialize`, as [JSON_FORMAT.md](JSON_FORMAT.md) has it, so is written as the JSON which Python and C++ read:
+
+```rust
+use dataclass_native::json::{from_json, to_json};
+
+let data: Vec<u8> = to_json(&trade)?;
+let trade: Trade = from_json(&data)?;
+```
+
+`serde_json::to_string(&trade)` writes the same, but for the exponent of a float, which it has as `1e-5` where
+Python has `1e-05`: either is read. The crate depends on nothing without the feature.
+
 To store Python's objects in them, as in the structs of C++ below, generate for
 [pyo3](https://pyo3.rs) instead, which also writes `src/my_schemas_native.rs`:
 
@@ -173,7 +186,8 @@ fn init(extension: &Bound<'_, PyModule>) -> PyResult<()> {
 
 Built as an extension module (`crate-type = ["cdylib"]`) and placed in the package as `_native`, the classes of
 `my_schemas` are then bound to the Rust structs as they would be to those of C++. Rust writes and reads them
-as msgpack: JSON and Arrow Python does for it, until Rust has its own. An example built with maturin is to come.
+as msgpack and as JSON: Arrow Python does for it, until Rust has its own. An example built with maturin is to
+come.
 
 ## Storing Python objects in the structs
 
@@ -390,14 +404,14 @@ here is of two customers, each with two addresses: 15 values, in 7 objects. Arro
 
 | Microseconds, for each `Order`, to | `pure` | C++ | Rust |
 |---|---:|---:|---:|
-| Write msgpack | 8.8 | 2.0 | 1.8 |
-| Read msgpack | 24.2 | 2.6 | 2.7 |
-| Write JSON | 10.7 | 2.3 | 17.1 |
-| Read JSON | 13.6 | 3.1 | 20.5 |
-| Write Arrow | 11.1 | 0.4 | 16.2 |
+| Write msgpack | 8.9 | 1.9 | 1.8 |
+| Read msgpack | 24.4 | 2.6 | 2.8 |
+| Write JSON | 10.7 | 2.3 | 2.1 |
+| Read JSON | 13.6 | 3.1 | 2.8 |
+| Write Arrow | 11.2 | 0.4 | 16.2 |
 | Read Arrow | 9.3 | 0.7 | 14.3 |
 
-C++ writes and reads the structs itself, as Rust does msgpack. JSON and Arrow Rust does not yet, so Python
+C++ writes and reads the structs itself, as Rust does msgpack and JSON. Arrow Rust does not yet, so Python
 does, reading each field from the struct: which is slower than `pure`, until Rust has its own.
 
 ## Examples

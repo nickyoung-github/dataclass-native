@@ -1,5 +1,5 @@
 # The types used by the Rust which dataclass-native generates. A crate to depend on by path, which
-# `dataclass-native rust-dir` prints: it depends on nothing itself, but for its feature python.
+# `dataclass-native rust-dir` prints: it depends on nothing itself, but for its features json and python.
 [package]
 name = "dataclass_native"
 version = "0.0.0"
@@ -11,9 +11,14 @@ publish = false
 [lib]
 path = "src/lib.rs"
 
-# With python, also what a Python extension needs to hold Python's objects in the generated structs: by pyo3
+# With json, the generated structs are serde's, by which they are written as JSON and read from it. With python,
+# also what a Python extension needs to hold Python's objects in them: by pyo3
 [features]
-python = ["dep:pyo3"]
+json = ["dep:serde", "dep:serde_json"]
+python = ["dep:pyo3", "json"]
 
 [dependencies]
 pyo3 = { version = "0.30", optional = true }
+serde = { version = "1", optional = true }
+# Which reads a float as exactly what was written
+serde_json = { version = "1", optional = true, features = ["float_roundtrip"] }

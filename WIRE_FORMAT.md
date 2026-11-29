@@ -7,6 +7,10 @@ this document and it disagree, one of them has a bug.
 A reader is given the type it is to read. The data does not describe itself, beyond what a reader needs to tell
 the members of a union apart and to skip a field it does not know.
 
+What is asked of the implementations is that each reads what any of them writes: not that they write the same
+bytes. Where this says how a value is written, which a reader need not rely on, as that an integer is in its
+shortest form or a set in ascending order, a writer should write it so, and the three now do.
+
 ## Values
 
 | Type | Written as |

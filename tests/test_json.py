@@ -221,7 +221,9 @@ def test_arrays():
     # As what it is read into may be written to, or not
     assert from_json(Path, to_json(path)).points.flags.writeable
     assert not from_json(Curve, to_json(curve)).points.flags.writeable
-    with pytest.raises(ValueError, match="Surface.values cannot be read"):
+    with pytest.raises(
+        ValueError, match="Surface.values cannot be read|The data is not a Surface"
+    ):
         from_json(Surface, '{"values": [[2, 2], [1.0, 2.0]]}')
 
 
@@ -253,7 +255,9 @@ def test_reading():
     assert from_json(Money, ' {\n"currency" : 3 , "amount":1e2}\t') == Money(
         100.0, Currency.GBP
     )
-    with pytest.raises(ValueError, match="Money cannot be read: "):
+    with pytest.raises(
+        ValueError, match="Money cannot be read: |The data is not a Money"
+    ):
         from_json(Money, '{"currency": 3}')
     # A float from a number of either kind, but not an int from one with a fraction
     assert from_json(tuple[float, ...], '[1, -0, 2.5, 1E2, "NaN"]')[:4] == (

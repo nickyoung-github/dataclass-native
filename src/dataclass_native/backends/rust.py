@@ -17,6 +17,7 @@ from .. import schema as s
 from .._wire import _reaches
 from ..introspect import _tag
 from ..schema import SchemaError
+from .cpp import in_json
 
 RUNTIME = "dataclass_native"
 
@@ -115,6 +116,275 @@ def _described(name: str) -> str:
         "    fn described() -> String {\n"
         f"        {_string(name)}.to_string()\n"
         "    }\n\n"
+    )
+
+
+JSON = f"{RUNTIME}::json"
+_SER = f"    fn ser<S: {JSON}::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {{\n"
+_DE = f"    fn de<'de, D: {JSON}::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {{\n"
+_DE_ERROR = f"{JSON}::serde::de::Error"
+_VALUE = f"{JSON}::serde::de::value"
+
+
+def _json(name: str, items: str) -> str:
+    """What is of serde, and so of JSON: which is there only if the crate has its feature json"""
+    body = "".join(f"    {line}\n" if line else "\n" for line in items.splitlines())
+    return (
+        f"{RUNTIME}::json! {{\n{body}\n    {RUNTIME}::serde_by_form!([] {name});\n}}\n"
+    )
+
+
+def _expecting(what: str) -> str:
+    return (
+        "            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n"
+        f"                formatter.write_str({_string(what)})\n"
+        "            }\n\n"
+    )
+
+
+def _json_enum(enum: s.Enum, name: str) -> str:
+    """How an enum is written as JSON, and read: as each member's value, or its name, which the schema tells"""
+    members = [(identifier(m.name), m) for m in enum.members]
+    written = "".join(
+        f"            Self::{member} => serializer.serialize_str({_string(m.text)}),\n"
+        if m.quoted
+        else f"            Self::{member} => serializer.serialize_i64({m.text}),\n"
+        for member, m in members
+    )
+    # One which is written as a number is read from its text only as a key, which is always a string
+    by_text = "".join(
+        f"            {_string(m.text)}{'' if m.quoted else ' if self.0'} => Ok({name}::{member}),\n"
+        for member, m in members
+    )
+    by_value = "".join(
+        f"            {m.text} => Ok({name}::{member}),\n"
+        for member, m in members
+        if not m.quoted
+    )
+    unexpected = f"{JSON}::serde::de::Unexpected"
+    numbered = (
+        (
+            f"\n    fn visit_i64<E: {_DE_ERROR}>(self, value: i64) -> Result<{name}, E> {{\n"
+            "        match value {\n"
+            f"{by_value}"
+            f"            _ => Err(E::invalid_value({unexpected}::Signed(value), &self)),\n"
+            "        }\n"
+            "    }\n\n"
+            f"    fn visit_u64<E: {_DE_ERROR}>(self, value: u64) -> Result<{name}, E> {{\n"
+            "        match i64::try_from(value) {\n"
+            f"            Ok(value) => {JSON}::serde::de::Visitor::visit_i64(self, value),\n"
+            f"            Err(_) => Err(E::invalid_value({unexpected}::Unsigned(value), &self)),\n"
+            "        }\n"
+            "    }\n"
+        )
+        if by_value
+        else ""
+    )
+    return _json(
+        name,
+        f"impl {JSON}::Form for {name} {{\n"
+        f"{_SER}"
+        f"        match self {{\n{written}        }}\n"
+        "    }\n\n"
+        f"{_DE}"
+        f"        deserializer.deserialize_any({name}Member(false))\n"
+        "    }\n\n"
+        f"    fn de_key<'de, D: {JSON}::serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {{\n"
+        f"        deserializer.deserialize_any({name}Member(true))\n"
+        "    }\n"
+        "}\n\n"
+        "/// Reads a member: as a key, if it is one\n"
+        f"struct {name}Member(bool);\n\n"
+        f"impl {JSON}::serde::de::Visitor<'_> for {name}Member {{\n"
+        f"    type Value = {name};\n\n"
+        "    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n"
+        f"        formatter.write_str({_string('a ' + enum.name)})\n"
+        "    }\n\n"
+        f"    fn visit_str<E: {_DE_ERROR}>(self, text: &str) -> Result<{name}, E> {{\n"
+        "        match text {\n"
+        f"{by_text}"
+        f"            _ => Err(E::invalid_value({unexpected}::Str(text), &self)),\n"
+        "        }\n"
+        "    }\n"
+        f"{numbered}"
+        "}\n",
+    )
+
+
+def _json_struct(struct: s.Struct, name: str) -> str:
+    """How a struct is written as JSON, and read: as an object of its fields"""
+    keys = [_string(f.name) for f in struct.fields]
+    written = "".join(
+        f"        map.serialize_entry({key}, &{JSON}::Ser(&self.{identifier(f.name)}))?;\n"
+        for key, f in zip(keys, struct.fields, strict=True)
+    )
+    held = "".join(
+        f"                let mut field{index} = None;\n" for index in range(len(keys))
+    )
+    taken = "".join(
+        f"                        Some({index}) => {JSON}::field(&mut map, {key}, &mut field{index})?,\n"
+        for index, key in enumerate(keys)
+    )
+    made = "".join(
+        f"                    {identifier(f.name)}: match field{index} {{\n"
+        "                        Some(read) => read,\n"
+        f"                        None => {name}::default().{identifier(f.name)},\n"
+        "                    },\n"
+        if f.has_default
+        else f"                    {identifier(f.name)}: {JSON}::required({key}, field{index})?,\n"
+        for index, (key, f) in enumerate(zip(keys, struct.fields, strict=True))
+    )
+    return _json(
+        name,
+        f"impl {JSON}::Form for {name} {{\n"
+        f"{_SER}"
+        f"        use {JSON}::serde::ser::SerializeMap;\n"
+        f"        let mut map = serializer.serialize_map(Some({len(keys)}))?;\n"
+        f"{written}"
+        "        map.end()\n"
+        "    }\n\n"
+        f"{_DE}"
+        "        struct Fields;\n\n"
+        f"        impl<'de> {JSON}::serde::de::Visitor<'de> for Fields {{\n"
+        f"            type Value = {name};\n\n"
+        f"{_expecting('a ' + struct.name)}"
+        f"            fn visit_map<A: {JSON}::serde::de::MapAccess<'de>>(self, mut map: A) -> Result<{name}, A::Error> {{\n"
+        f"{held}"
+        f"                while let Some(key) = map.next_key_seed({JSON}::Named(&[{', '.join(keys)}]))? {{\n"
+        "                    match key {\n"
+        f"{taken}"
+        f"                        _ => {JSON}::ignored(&mut map)?,\n"
+        "                    }\n"
+        "                }\n"
+        f"                Ok({name} {{\n{made}                }})\n"
+        "            }\n"
+        "        }\n\n"
+        "        deserializer.deserialize_map(Fields)\n"
+        "    }\n"
+        "}\n",
+    )
+
+
+def _json_union(
+    t: s.Union, members: tuple[s.Type, ...], name: str, variants: list[str]
+) -> str:
+    """How a union is written as JSON, and read: as its member, which is told by its tag, or by the kind of value
+    and the form of string it is written as"""
+    written = "".join(
+        f"            Self::{variant}(value) => {JSON}::Form::ser(value, serializer),\n"
+        for variant in variants
+    )
+    if t.discriminated:
+        tags = [_string(_member_tag(member)) for member in members]
+        tagged = "".join(
+            f"            Self::{variant}(_) => {tag},\n"
+            for variant, tag in zip(variants, tags, strict=True)
+        )
+        by_tag = "".join(
+            f"            {tag} => Ok(Self::{variant}({JSON}::Form::de(deserializer)?)),\n"
+            for variant, tag in zip(variants, tags, strict=True)
+        )
+        return _json(
+            name,
+            f"impl {JSON}::Tagged for {name} {{\n"
+            "    fn tag(&self) -> &'static str {\n"
+            f"        match self {{\n{tagged}        }}\n"
+            "    }\n\n"
+            f"    fn value<S: {JSON}::serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {{\n"
+            f"        match self {{\n{written}        }}\n"
+            "    }\n\n"
+            f"    fn member<'de, D: {JSON}::serde::Deserializer<'de>>(tag: &str, deserializer: D) -> Result<Self, D::Error> {{\n"
+            "        match tag {\n"
+            f"{by_tag}"
+            f'            _ => Err({_DE_ERROR}::custom("not the tag of a member of the union")),\n'
+            "        }\n"
+            "    }\n"
+            "}\n\n"
+            f"impl {JSON}::Form for {name} {{\n"
+            f"{_SER}"
+            f"        {JSON}::ser_tagged(self, serializer)\n"
+            "    }\n\n"
+            f"{_DE}"
+            f"        {JSON}::de_tagged(deserializer)\n"
+            "    }\n"
+            "}\n",
+        )
+
+    kinds = [s.json_kinds(member) for member in members]
+
+    def of(kind: str) -> str | None:
+        return next(
+            (v for v, k in zip(variants, kinds, strict=True) if kind in k), None
+        )
+
+    def given(method: str, typ: str, source: str, variant: str | None) -> str:
+        """What is read of a value of a kind, as the member which is written as it"""
+        if variant is None:
+            return ""
+        return (
+            f"            fn {method}<E: {_DE_ERROR}>(self, value: {typ}) -> Result<{name}, E> {{\n"
+            f"                Ok({name}::{variant}({JSON}::Form::de({_VALUE}::{source}::<E>::new(value))?))\n"
+            "            }\n\n"
+        )
+
+    # A whole number is of the int, if there is one: else of the float, which may be written as one by another
+    whole = of("int") or of("float")
+    # Each which is a string of a form of its own, then the one which may be any string: then a float, which is
+    # one if it is not finite
+    texts = [
+        v
+        for v, k in zip(variants, kinds, strict=True)
+        if any(kind.startswith("str:") for kind in k)
+    ]
+    texts += [v for v in (of("str") or of("float"),) if v]
+    by_text = "".join(
+        f"                if let Ok(value) = {JSON}::Form::de({_VALUE}::StrDeserializer::<{_VALUE}::Error>::new(text)) {{\n"
+        f"                    return Ok({name}::{variant}(value));\n"
+        "                }\n"
+        for variant in texts
+    )
+    text = (
+        (
+            f"            fn visit_str<E: {_DE_ERROR}>(self, text: &str) -> Result<{name}, E> {{\n"
+            f"{by_text}"
+            f"                Err(E::invalid_value({JSON}::serde::de::Unexpected::Str(text), &self))\n"
+            "            }\n\n"
+        )
+        if texts
+        else ""
+    )
+
+    def held(method: str, access: str, source: str, variant: str | None) -> str:
+        if variant is None:
+            return ""
+        return (
+            f"            fn {method}<A: {JSON}::serde::de::{access}<'de>>(self, held: A) -> Result<{name}, A::Error> {{\n"
+            f"                Ok({name}::{variant}({JSON}::Form::de({_VALUE}::{source}::new(held))?))\n"
+            "            }\n\n"
+        )
+
+    return _json(
+        name,
+        f"impl {JSON}::Form for {name} {{\n"
+        f"{_SER}"
+        f"        match self {{\n{written}        }}\n"
+        "    }\n\n"
+        f"{_DE}"
+        "        struct Member;\n\n"
+        f"        impl<'de> {JSON}::serde::de::Visitor<'de> for Member {{\n"
+        f"            type Value = {name};\n\n"
+        f"{_expecting('a member of the union')}"
+        f"{given('visit_bool', 'bool', 'BoolDeserializer', of('bool'))}"
+        f"{given('visit_i64', 'i64', 'I64Deserializer', whole)}"
+        f"{given('visit_u64', 'u64', 'U64Deserializer', whole)}"
+        f"{given('visit_f64', 'f64', 'F64Deserializer', of('float'))}"
+        f"{text}"
+        f"{held('visit_seq', 'SeqAccess', 'SeqAccessDeserializer', of('array'))}"
+        f"{held('visit_map', 'MapAccess', 'MapAccessDeserializer', of('object'))}"
+        "        }\n\n"
+        "        deserializer.deserialize_any(Member)\n"
+        "    }\n"
+        "}\n",
     )
 
 
@@ -276,7 +546,7 @@ class _ModuleGenerator:
             f"            _ => Err({WIRE}::Fault::Mismatch),\n"
             "        }\n"
             "    }\n"
-            "}\n"
+            "}\n\n" + _json_enum(enum, name)
         )
 
     def __struct(self, struct: s.Struct) -> str:
@@ -355,6 +625,12 @@ class _ModuleGenerator:
             "    }\n"
             "}\n"
             f"{record}"
+            # Not if a union it may hold has members which cannot be told apart in it
+            + (
+                "\n" + _json_struct(struct, name)
+                if in_json(self.__schema, struct.ref)
+                else ""
+            )
         )
 
     def __path(self, module: str, name: str) -> str:
@@ -439,7 +715,13 @@ class _ModuleGenerator:
                 "    fn default() -> Self {\n"
                 f"        Self::{variants[0]}(Default::default())\n"
                 "    }\n"
-                "}\n\n" + _wire_union(t, members, name, variants)
+                "}\n\n"
+                + _wire_union(t, members, name, variants)
+                + (
+                    "\n" + _json_union(t, members, name, variants)
+                    if in_json(self.__schema, t)
+                    else ""
+                )
             )
         return name
 
