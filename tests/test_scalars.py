@@ -1,6 +1,8 @@
-"""Fields of the scalar types which came later: UUID and NaiveDatetime. Run in pure mode, and by test_bindings in strict and mixed modes"""
+"""Fields of the scalar types which came later: UUID, NaiveDatetime and Decimal. Run in pure mode, and by test_bindings in strict and mixed modes"""
 
 import datetime as dt
+import decimal
+from decimal import Decimal
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -8,10 +10,11 @@ import msgpack
 import pyarrow as pa
 import pydantic
 import pytest
-from schemas.scalars import Identified, Scheduled
+from schemas.scalars import Identified, Priced, Scheduled
 
 from dataclass_native import (
     ArrowTables,
+    DecimalPlaces,
     Mode,
     NaiveDatetime,
     from_arrow,
@@ -298,3 +301,176 @@ def test_naive_arrow(tmp_path):
 
     to_parquet(values, tmp_path / "scheduled")
     assert from_parquet(Scheduled, tmp_path / "scheduled") == values
+
+
+MOST = Decimal("9999999999999999.99")
+
+
+def _priced() -> Priced:
+    return Priced(
+        Decimal("1.5"),
+        Decimal("0.000001"),
+        Decimal(3),
+        prices=(Decimal("-0.05"), Decimal("1E+2")),
+        by_price={Decimal(2): "two", Decimal("1.10"): "one"},
+        either=Decimal(7),
+        tagged=Decimal("0.5"),
+    )
+
+
+def test_decimal_schema():
+    struct = describe(Priced)
+    assert isinstance(struct, s.Struct)
+    assert [f.type for f in struct.fields[:3]] == [
+        s.Decimal(2),
+        # As pydantic says it
+        s.Optional(s.Decimal(6)),
+        s.Decimal(0),
+    ]
+    assert resolve(pydantic.condecimal(decimal_places=4), "x") == s.Decimal(4)
+    for annotation in (
+        Decimal,
+        Annotated[Decimal, "two"],
+        Annotated[Decimal, DecimalPlaces(19)],
+        Annotated[Decimal, DecimalPlaces(-1)],
+        Annotated[Decimal, pydantic.Field(max_digits=4)],
+    ):
+        with pytest.raises(SchemaError, match="x: a Decimal needs its number of"):
+            resolve(annotation, "x")
+    # Both are written as text
+    with pytest.raises(SchemaError, match="cannot be told apart"):
+        resolve(Annotated[Decimal, DecimalPlaces(2)] | str, "x")
+
+
+def test_decimals_are_held():
+    priced = _priced()
+    assert priced.price == Decimal("1.5") and type(priced.price) is Decimal
+    assert priced.rate == Decimal("0.000001") and Priced(Decimal(1)).rate is None
+    # Its defaults, which are those of the native struct
+    assert Priced(Decimal(1)).units == 1 and priced.fee == Decimal("-0.05")
+    assert priced.prices == (Decimal("-0.05"), Decimal(100))
+    assert priced.by_price == {Decimal("1.1"): "one", Decimal(2): "two"}
+    assert priced.either == 7 and type(priced.either) is Decimal
+    assert Priced(Decimal(1), either=7).either == 7
+    assert type(Priced(Decimal(1), either=7).either) is int
+    assert priced.tagged == Decimal("0.5") and priced == _priced()
+    for extreme in (MOST, -MOST, Decimal("-0.00"), Decimal("0E+30"), Decimal("0E-30")):
+        assert Priced(extreme).price == extreme
+    if BOUND:
+        # Of its places, whatever those of what it was given
+        assert str(priced.price) == "1.50" and str(priced.prices[1]) == "100.00"
+        assert str(Priced(Decimal("-0.0")).price) == "0.00"
+        # Whatever the context: one of fewer digits does not round it
+        with decimal.localcontext() as context:
+            context.prec = 3
+            assert Priced(MOST).price == MOST
+
+
+@bound_only
+@pytest.mark.parametrize(
+    "value",
+    [
+        Decimal("1.234"),
+        Decimal("1E-3"),
+        Decimal("1E+16"),
+        MOST + 1,
+        Decimal("1E+999999999"),
+        Decimal("1E-999999999"),
+        Decimal("NaN"),
+        Decimal("-Infinity"),
+        1.5,
+        1,
+        "1.50",
+        None,
+    ],
+)
+def test_invalid_decimals(value):
+    with pytest.raises(TypeError, match="Priced.price cannot be "):
+        Priced(value)
+
+
+def test_decimal_msgpack():
+    priced = _priced()
+    data = to_msgpack(priced)
+    # As its digits, of all of its places
+    assert unpack(data) == {
+        "price": "1.50",
+        "rate": "0.000001",
+        "units": "3",
+        "fee": "-0.05",
+        "prices": ["-0.05", "100.00"],
+        "by_price": {"1.10": "one", "2.00": "two"},
+        "either": "7.00",
+        "tagged": {"t": "decimal", "v": "0.50"},
+    }
+    assert list(unpack(data)["by_price"]) == ["1.10", "2.00"]
+    assert write(priced) == data
+    for value in (priced, Priced(-MOST, either=7), Priced(Decimal("0.00"))):
+        packed = to_msgpack(value)
+        assert write(value) == packed
+        for reading in (from_msgpack, read):
+            assert reading(Priced, packed) == value
+
+    # Of other places, if no digit is lost: as what was written by a class which had them
+    for text, price in (("2", 2), ("002.5", "2.5"), ("-2.5000", "-2.5"), ("0.0", 0)):
+        result = from_msgpack(Priced, _packed({"price": text}))
+        assert result.price == Decimal(price)
+        assert read(Priced, _packed({"price": text})) == result
+    for invalid in (
+        "2.505",
+        "1e2",
+        "+1",
+        " 1",
+        "1.",
+        ".5",
+        "-",
+        "",
+        "NaN",
+        "٣",
+        "10000000000000000",
+        "9" * 40,
+        150,
+        1.5,
+        None,
+    ):
+        for reading in (from_msgpack, read):
+            with pytest.raises(ValueError, match="Priced.price cannot be read"):
+                reading(Priced, _packed({"price": invalid}))
+
+
+def test_decimal_arrow(tmp_path):
+    values = (_priced(), Priced(-MOST), Priced(Decimal(0), either=7))
+    tables = to_arrow(values)
+    tables.root.validate(full=True)
+    schema = tables.root.schema
+    assert schema.field("price").type.equals(pa.decimal128(18, 2))
+    assert schema.field("rate").type.equals(pa.decimal128(18, 6))
+    assert schema.field("units").type.equals(pa.decimal128(18, 0))
+    rows = tables.root.to_pylist()
+    assert str(rows[0]["price"]) == "1.50" and rows[1]["price"] == -MOST
+    assert rows[0]["by_price"] == [(Decimal("1.1"), "one"), (Decimal(2), "two")]
+    assert rows[2]["either"] == {"decimal": None, "int": 7}
+    reference = write_arrow(values)
+    assert reference.root.schema.equals(schema, check_metadata=True)
+    assert reference.root.equals(tables.root)
+
+    for reading in (from_arrow, read_arrow):
+        assert reading(Priced, tables) == values
+        assert reading(Priced, reference) == values
+        # Of more digits, or of other places if no digit is lost
+        for typ in (pa.decimal128(38, 2), pa.decimal128(10, 1), pa.decimal256(40, 4)):
+            table = pa.table({"price": pa.array([Decimal("-2.5")], typ)})
+            assert reading(Priced, ArrowTables(table, {})) == (Priced(Decimal("-2.5")),)
+
+    for column in (
+        pa.array([Decimal("2.505")], pa.decimal128(18, 3)),
+        pa.array([MOST + 1], pa.decimal128(38, 2)),
+        pa.array([1.5]),
+        pa.array(["1.50"]),
+        pa.array([None], pa.decimal128(18, 2)),
+    ):
+        with pytest.raises(ValueError, match="Priced.price cannot be read"):
+            from_arrow(Priced, ArrowTables(pa.table({"price": column}), {}))
+
+    to_parquet(values, tmp_path / "priced")
+    assert from_parquet(Priced, tmp_path / "priced") == values

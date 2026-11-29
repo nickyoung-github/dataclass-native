@@ -6,6 +6,7 @@ of @native classes are called, which in strict mode needs the binding being gene
 """
 
 import datetime as dt
+import decimal
 import sys
 import typing
 import uuid
@@ -225,7 +226,11 @@ class _Builder:
             base, *metadata = get_args(tp)
             shared = shared or any(isinstance(m, SharedMarker) for m in metadata)
             discriminated = any(isinstance(m, DiscriminatedMarker) for m in metadata)
-            resolved = self.__resolve(base, where, shared, discriminated)
+            resolved = (
+                _decimal(metadata, where)
+                if base is decimal.Decimal
+                else self.__resolve(base, where, shared, discriminated)
+            )
 
             for m in metadata:
                 if isinstance(m, IntSpec):
@@ -320,6 +325,8 @@ class _Builder:
 
         if tp in _SCALARS:
             return _SCALARS[tp]
+        if tp is decimal.Decimal:
+            return _decimal((), where)
         if pydantic := sys.modules.get("pydantic"):
             # Which say whether a datetime has a timezone, as ours do
             if tp is pydantic.NaiveDatetime:
@@ -517,6 +524,20 @@ def _array(np: Any, tp: Any, where: str) -> s.Array:
     )
 
 
+def _decimal(metadata: Iterable[Any], where: str) -> s.Decimal:
+    """The type of a Decimal, whose number of decimal places is in its annotation: ours, or pydantic's"""
+    for m in metadata:
+        # pydantic's Field holds what it was given in its own metadata
+        for item in (m, *(getattr(m, "metadata", None) or ())):
+            places = getattr(item, "decimal_places", None)
+            if type(places) is int and 0 <= places <= s.DECIMAL_DIGITS:
+                return s.Decimal(places)
+    raise SchemaError(
+        f"{where}: a Decimal needs its number of decimal places, of 0 to {s.DECIMAL_DIGITS}: "
+        "Annotated[Decimal, DecimalPlaces(2)]"
+    )
+
+
 def _arrays_alone(t: s.Type, where: str) -> s.Type:
     """t, having checked that an array is not within a container"""
     alone = t.inner if isinstance(t, s.Optional) else t
@@ -545,6 +566,7 @@ def _tag(t: s.Type) -> str | None:
             | s.NaiveDateTime()
             | s.TimeDelta()
             | s.Uuid()
+            | s.Decimal()
         ):
             return type(t).__name__.lower()
         case s.EnumRef(cls=cls):

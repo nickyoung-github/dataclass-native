@@ -8,6 +8,7 @@ themselves. pyarrow is needed only to call any of these.
 """
 
 import datetime as dt
+import decimal
 import struct
 import uuid
 from collections.abc import Callable, Iterable, Mapping
@@ -408,6 +409,8 @@ def _type(t: s.Type, pa: Any, within: tuple[type, ...]) -> Any:
             return pa.duration("us")
         case s.Uuid():
             return pa.uuid()
+        case s.Decimal(places):
+            return pa.decimal128(s.DECIMAL_DIGITS, places)
         case s.EnumRef():
             return pa.dictionary(pa.int32(), pa.string())
         case s.Optional(inner):
@@ -462,6 +465,20 @@ def _exactly(typ: type) -> _Plain:
     return plain
 
 
+def _number(t: s.Decimal) -> Callable[[Any, Any], decimal.Decimal]:
+    """Gives a Decimal as one of exactly the type's decimal places, raising _Invalid if it is not one"""
+
+    def number(value: Any, _: Any) -> decimal.Decimal:
+        if type(value) is not decimal.Decimal:
+            raise _Invalid
+        try:
+            return t.value(t.unscaled(value))
+        except ValueError:
+            raise _Invalid from None
+
+    return number
+
+
 def _plain(t: s.Type) -> _Plain:
     """Makes a value of the type plain, raising _Invalid if it is not one"""
     if cls := _struct_class(t):
@@ -488,6 +505,9 @@ def _plain(t: s.Type) -> _Plain:
     match t:
         case s.Uuid():
             return lambda value, writer: _exactly(uuid.UUID)(value, writer).bytes
+
+        case s.Decimal():
+            return _number(t)
 
         case (
             s.Bool()
@@ -672,6 +692,10 @@ def _object(t: s.Type) -> _Object:
             return _of(dt.time)
         case s.TimeDelta():
             return _of(dt.timedelta)
+
+        case s.Decimal():
+            # Of whatever places the column holds
+            return _number(t)
 
         case s.Uuid():
 

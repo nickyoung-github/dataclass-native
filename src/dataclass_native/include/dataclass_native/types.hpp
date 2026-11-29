@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -44,6 +45,36 @@ namespace dataclass_native
         std::array<std::uint8_t, 16> bytes{};
 
         friend auto operator<=>(const Uuid&, const Uuid&) = default;
+    };
+
+    // decimal.Decimal, of a fixed number of decimal places: the integer which is that many places of it, so 1.50 of
+    // two places is 150. Added, subtracted and compared as that integer is.
+    template <int Places>
+    struct Decimal
+    {
+        static constexpr std::int64_t limit = 1'000'000'000'000'000'000;
+
+        std::int64_t unscaled{};
+
+        // Whether it is of no more than 18 digits: one of more is not written
+        bool fits() const
+        {
+            return unscaled > -limit && unscaled < limit;
+        }
+
+        // Its digits, with a point before the last Places of them: as it is written
+        std::string str() const
+        {
+            const auto magnitude = static_cast<std::uint64_t>(unscaled);
+            std::string digits = std::to_string(unscaled < 0 ? 0 - magnitude : magnitude);
+            if (digits.size() <= static_cast<std::size_t>(Places))
+                digits.insert(0, static_cast<std::size_t>(Places) + 1 - digits.size(), '0');
+            if (Places)
+                digits.insert(digits.size() - static_cast<std::size_t>(Places), 1, '.');
+            return unscaled < 0 ? "-" + digits : digits;
+        }
+
+        friend auto operator<=>(const Decimal&, const Decimal&) = default;
     };
 
     // Shared[T]: an immutable value, shared rather than copied, and compared by value (as Rust's Arc<T>).

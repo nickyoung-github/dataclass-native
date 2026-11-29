@@ -326,6 +326,9 @@ class _ModuleGenerator:
                 self.__runtime = True
                 name = "TimeOfDay" if isinstance(t, s.Time) else type(t).__name__
                 return f"{RUNTIME}::{name}"
+            case s.Decimal(places):
+                self.__runtime = True
+                return f"{RUNTIME}::Decimal<{places}>"
             case s.EnumRef(module, name) | s.StructRef(module, name):
                 return self.__name(module, name)
             case s.Optional(inner):
@@ -393,6 +396,8 @@ class _ModuleGenerator:
                 return f"{self.type(t)}{{std::chrono::microseconds{{{micros}}}}}"
             case s.TimeDelta():
                 return f"{self.type(t)}{{{v // dt.timedelta(microseconds=1)}}}"
+            case s.Decimal():
+                return f"{self.type(t)}{{{_int(t.unscaled(v), 64, True)}}}"
             case s.Uuid():
                 return f"{self.type(t)}{{{{{{{', '.join(f'0x{b:02x}' for b in v.bytes)}}}}}}}"
             case s.EnumRef():

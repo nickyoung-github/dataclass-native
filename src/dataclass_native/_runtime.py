@@ -10,6 +10,7 @@ its arguments, and what it returns, are converted as fields are.
 """
 
 import datetime as dt
+import decimal
 import inspect
 import uuid
 from collections.abc import Callable, Mapping
@@ -46,6 +47,7 @@ _SCALARS: dict[type, type] = {
     s.NaiveDateTime: dt.datetime,
     s.TimeDelta: dt.timedelta,
     s.Uuid: uuid.UUID,
+    s.Decimal: decimal.Decimal,
 }
 
 # A sequence of these is natively bytes, as in C++ both are a vector of them

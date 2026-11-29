@@ -3,9 +3,15 @@
 import datetime as dt
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
+from typing import Annotated
 from uuid import UUID
 
-from dataclass_native import DiscriminatedUnion, NaiveDatetime, native
+from pydantic import Field
+
+from dataclass_native import DecimalPlaces, DiscriminatedUnion, NaiveDatetime, native
+
+type Price = Annotated[Decimal, DecimalPlaces(2)]
 
 
 @native
@@ -35,3 +41,19 @@ class Scheduled:
     # With a timezone, or without
     either: dt.datetime | NaiveDatetime | None = None
     tagged: DiscriminatedUnion[NaiveDatetime, int] = 0
+
+
+@native
+@dataclass(frozen=True)
+class Priced:
+    """Decimals, each of a number of decimal places"""
+
+    price: Price
+    # As pydantic says it
+    rate: Annotated[Decimal, Field(decimal_places=6)] | None = None
+    units: Annotated[Decimal, DecimalPlaces(0)] = Decimal(1)
+    fee: Price = Decimal("-0.05")
+    prices: tuple[Price, ...] = ()
+    by_price: Mapping[Price, str] = field(default_factory=dict)
+    either: Price | int | None = None
+    tagged: DiscriminatedUnion[Price, int] = 0
