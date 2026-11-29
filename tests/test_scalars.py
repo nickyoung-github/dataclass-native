@@ -219,6 +219,9 @@ def test_naive_datetimes_are_held():
     assert aware == AWARE and aware is not None and aware.tzinfo is not None
     for extreme in (dt.datetime.min, dt.datetime.max):
         assert Scheduled(extreme).at == extreme
+        assert Scheduled(
+            EARLY, either=extreme.replace(tzinfo=dt.UTC)
+        ).either == extreme.replace(tzinfo=dt.UTC)
     assert scheduled == _scheduled() and scheduled != Scheduled(EARLY)
 
 

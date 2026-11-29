@@ -53,7 +53,8 @@ namespace dataclass_native::python
         const std::chrono::sys_days day = std::chrono::year{PyDateTime_GET_YEAR(o)} /
                                           std::chrono::month{static_cast<unsigned>(PyDateTime_GET_MONTH(o))} /
                                           std::chrono::day{static_cast<unsigned>(PyDateTime_GET_DAY(o))};
-        return day.time_since_epoch() + std::chrono::hours{PyDateTime_DATE_GET_HOUR(o)} +
+        // In microseconds from the first, as the minutes of ten thousand years are more than those of MSVC hold
+        return std::chrono::microseconds{day.time_since_epoch()} + std::chrono::hours{PyDateTime_DATE_GET_HOUR(o)} +
                std::chrono::minutes{PyDateTime_DATE_GET_MINUTE(o)} +
                std::chrono::seconds{PyDateTime_DATE_GET_SECOND(o)} +
                std::chrono::microseconds{PyDateTime_DATE_GET_MICROSECOND(o)};
