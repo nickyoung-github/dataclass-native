@@ -275,7 +275,7 @@ def test_cli_writes_only_changes(tmp_path, capsys):
         main(["generate", "cpp", "--package", "schemas", "--out", str(tmp_path)]) == 0
     )
     written = capsys.readouterr().out.split()
-    assert len(written) == 7
+    assert len(written) == 8
 
     assert (
         main(["generate", "cpp", "--package", "schemas", "--out", str(tmp_path)]) == 0
@@ -585,6 +585,7 @@ _ARROW_PROGRAM = """
 
 #include "schemas/arrays.hpp"
 #include "schemas/kinds.hpp"
+#include "schemas/scalars.hpp"
 #include "schemas/sub/inner.hpp"
 #include "schemas/trades.hpp"
 
@@ -698,6 +699,57 @@ int main()
     {
     }
 
+    // UUIDs, which are ordered by their bytes
+    const dataclass_native::Uuid low{{{0, 1}}};
+    const dataclass_native::Uuid high{{{0x80}}};
+    scalars::Identified identified{.id = low, .parent = high};
+    identified.others = {high, low};
+    identified.seen = {high, low};
+    identified.names = {{high, "high"}, {low, "low"}};
+    identified.either = high;
+    identified.tagged = low;
+    assert(low < high && *identified.seen.begin() == low && identified.known.bytes[0] == 0x12);
+    const auto read_identified = round_trip<scalars::Identified>({identified, scalars::Identified{}}, 0);
+    assert(read_identified[0].names.at(high) == "high" && !read_identified[1].parent);
+    const auto identified_packed = dataclass_native::msgpack::to_msgpack(identified);
+    assert(dataclass_native::msgpack::from_msgpack<scalars::Identified>(identified_packed) == identified);
+
+    // Datetimes with no timezone
+    const dataclass_native::NaiveDateTime early{std::chrono::microseconds{-1}};
+    scalars::Scheduled scheduled{.at = early};
+    scheduled.times = {early, dataclass_native::NaiveDateTime{}};
+    scheduled.by_time = {{early, "early"}};
+    scheduled.either = early;
+    scheduled.tagged = early;
+    assert(scheduled.start.time_since_epoch().count() == 1767323045000006);
+    const auto read_scheduled = round_trip<scalars::Scheduled>({scheduled, scalars::Scheduled{}}, 0);
+    assert(std::get<dataclass_native::NaiveDateTime>(*read_scheduled[0].either) == early);
+    const auto scheduled_packed = dataclass_native::msgpack::to_msgpack(scheduled);
+    assert(dataclass_native::msgpack::from_msgpack<scalars::Scheduled>(scheduled_packed) == scheduled);
+
+    // Decimals, which are the integers of their places
+    using dataclass_native::Decimal;
+    scalars::Priced priced{.price = {150}, .rate = Decimal<6>{-1}};
+    priced.prices = {{-5}, {10000}};
+    priced.by_price = {{{200}, "two"}, {{110}, "one"}};
+    priced.either = Decimal<2>{700};
+    priced.tagged = Decimal<2>{50};
+    assert(priced.price.str() == "1.50" && priced.rate->str() == "-0.000001" && priced.units.str() == "1");
+    assert(priced.fee == Decimal<2>{-5} && priced.fee.str() == "-0.05" && priced.fee < priced.price);
+    assert(priced.by_price.begin()->second == "one" && Decimal<2>{priced.price.unscaled * 2}.str() == "3.00");
+    const scalars::Priced most{.price = {Decimal<2>::limit - 1}};
+    round_trip<scalars::Priced>({priced, most, scalars::Priced{}}, 0);
+    const auto priced_packed = dataclass_native::msgpack::to_msgpack(priced);
+    assert(dataclass_native::msgpack::from_msgpack<scalars::Priced>(priced_packed) == priced);
+    try
+    {
+        dataclass_native::msgpack::to_msgpack(scalars::Priced{.price = {Decimal<2>::limit}});
+        assert(false);
+    }
+    catch (const dataclass_native::msgpack::Error&)
+    {
+    }
+
     std::cout << "ok" << std::endl;
     return 0;
 }
@@ -707,7 +759,7 @@ int main()
 @needs_compiler
 def test_arrow_in_cpp_alone(tmp_path):
     """Objects are held in Arrow tables, and read from them, with no Arrow library"""
-    modules = [*SCHEMA_MODULES, "schemas.kinds", "schemas.arrays"]
+    modules = [*SCHEMA_MODULES, "schemas.kinds", "schemas.arrays", "schemas.scalars"]
     headers = cpp.generate(build_schema(modules))
     assert _run(tmp_path, headers, _ARROW_PROGRAM).strip() == "ok"
 

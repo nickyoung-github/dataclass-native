@@ -4,6 +4,8 @@ generates code. Built by dataclass_native.introspect.
 """
 
 import datetime as dt
+import decimal
+import uuid
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field, fields, is_dataclass
@@ -66,8 +68,55 @@ class DateTime:
 
 
 @dataclass(frozen=True)
+class NaiveDateTime:
+    """A datetime with no timezone: a date and a time of day, stored as microseconds since 1970-01-01T00:00"""
+
+
+@dataclass(frozen=True)
 class TimeDelta:
     pass
+
+
+@dataclass(frozen=True)
+class Uuid:
+    """uuid.UUID: its 16 bytes"""
+
+
+# The digits of the greatest Decimal: as many as a 64-bit integer holds of any value
+DECIMAL_DIGITS = 18
+
+
+@dataclass(frozen=True)
+class Decimal:
+    """decimal.Decimal, of a fixed number of decimal places: stored as the integer which is that many places of it"""
+
+    places: int
+
+    def unscaled(self, value: decimal.Decimal) -> int:
+        """The integer a value is stored as. Raises ValueError unless it is that exactly, in no more than 18 digits"""
+        if not value.is_finite():
+            raise ValueError(f"{value} is not a number")
+        sign, digits, exponent = value.as_tuple()
+        assert isinstance(exponent, int)
+        number, shift = int("".join(map(str, digits))), exponent + self.places
+        if not number:
+            return 0
+        # Bounded first, as an exponent may be vast
+        if shift > DECIMAL_DIGITS or -shift > len(digits):
+            raise ValueError(f"{value} has not {self.places} decimal places")
+        number, rest = (
+            (number * 10**shift, 0) if shift >= 0 else divmod(number, 10**-shift)
+        )
+        if rest or number >= 10**DECIMAL_DIGITS:
+            raise ValueError(
+                f"{value} has not {self.places} decimal places, in {DECIMAL_DIGITS} digits"
+            )
+        return -number if sign else number
+
+    def value(self, unscaled: int) -> decimal.Decimal:
+        """The value which an integer is stored for: of exactly as many decimal places"""
+        digits = tuple(map(int, str(abs(unscaled))))
+        return decimal.Decimal((unscaled < 0, digits, -self.places))
 
 
 @dataclass(frozen=True)
@@ -160,7 +209,20 @@ class Indirect:
     target: StructRef
 
 
-type Scalar = Bool | Int | Float | Str | Bytes | Date | Time | DateTime | TimeDelta
+type Scalar = (
+    Bool
+    | Int
+    | Float
+    | Str
+    | Bytes
+    | Date
+    | Time
+    | DateTime
+    | NaiveDateTime
+    | TimeDelta
+    | Uuid
+    | Decimal
+)
 type Type = (
     Scalar
     | EnumRef
@@ -176,7 +238,20 @@ type Type = (
     | Indirect
 )
 
-SCALARS = (Bool, Int, Float, Str, Bytes, Date, Time, DateTime, TimeDelta)
+SCALARS = (
+    Bool,
+    Int,
+    Float,
+    Str,
+    Bytes,
+    Date,
+    Time,
+    DateTime,
+    NaiveDateTime,
+    TimeDelta,
+    Uuid,
+    Decimal,
+)
 
 
 class _NoDefault:
@@ -293,13 +368,13 @@ def wire_kind(t: Type) -> tuple[str, ...]:
     match t:
         case Bool():
             return ("bool",)
-        case Int() | Date() | Time() | TimeDelta():
+        case Int() | Date() | Time() | NaiveDateTime() | TimeDelta():
             return ("int",)
         case Float():
             return ("float",)
-        case Str() | EnumRef():
+        case Str() | EnumRef() | Decimal():
             return ("str",)
-        case Bytes() | Sequence(Int(bits=8, signed=False)):
+        case Bytes() | Sequence(Int(bits=8, signed=False)) | Uuid():
             # Bytes natively too: a std::vector of them
             return ("bin",)
         case DateTime():
@@ -336,8 +411,19 @@ def conforms(t: Type, value: Any, schema: "Schema | None" = None) -> bool:
             return type(value) is dt.time and value.tzinfo is None
         case DateTime():
             return type(value) is dt.datetime and value.utcoffset() is not None
+        case NaiveDateTime():
+            return type(value) is dt.datetime and value.tzinfo is None
         case TimeDelta():
             return type(value) is dt.timedelta
+        case Uuid():
+            return type(value) is uuid.UUID
+        case Decimal():
+            if type(value) is not decimal.Decimal:
+                return False
+            with suppress(ValueError):
+                t.unscaled(value)
+                return True
+            return False
         case EnumRef(cls=cls):
             return type(value) is cls
         case StructRef() | Shared(target=StructRef()) | Indirect(target=StructRef()):

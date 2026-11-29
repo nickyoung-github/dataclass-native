@@ -2,8 +2,10 @@
 // before any use of those types in a binding, as it converts Bytes (a std::vector) to bytes, not a list.
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <utility>
 
@@ -28,9 +30,101 @@ namespace dataclass_native::python
         return api;
     }
 
+    // What a module has of a name, or null with Python's error set
+    inline PyObject* imported(const char* module, const char* name)
+    {
+        PyObject* held = PyImport_ImportModule(module);
+        PyObject* found = held ? PyObject_GetAttrString(held, name) : nullptr;
+        Py_XDECREF(held);
+        return found;
+    }
+
+    inline PyObject* uuid_type()
+    {
+        static PyObject* type = imported("uuid", "UUID");
+        return type;
+    }
+
+    inline PyObject* decimal_type()
+    {
+        static PyObject* type = imported("decimal", "Decimal");
+        return type;
+    }
+
+    // The integer which a decimal.Decimal is of so many places, if it is that exactly and in less than the limit
+    inline bool unscaled(PyObject* o, int places, std::int64_t limit, std::int64_t& value)
+    {
+        PyObject* type = decimal_type();
+        if (!type || reinterpret_cast<PyObject*>(Py_TYPE(o)) != type)
+            return false;
+        // Its sign, digits and exponent: which is not an integer, if it is not a number
+        PyObject* parts = PyObject_CallMethod(o, "as_tuple", nullptr);
+        bool valid = parts && PyTuple_Check(parts) && PyTuple_GET_SIZE(parts) == 3 &&
+                     PyTuple_Check(PyTuple_GET_ITEM(parts, 1)) && PyLong_Check(PyTuple_GET_ITEM(parts, 2));
+        if (valid)
+        {
+            PyObject* digits = PyTuple_GET_ITEM(parts, 1);
+            const auto count = static_cast<long long>(PyTuple_GET_SIZE(digits));
+            int beyond = 0;
+            long long exponent = PyLong_AsLongLongAndOverflow(PyTuple_GET_ITEM(parts, 2), &beyond);
+            // Whatever it is, more than any number of digits
+            constexpr long long vast = 1'000'000'000'000;
+            exponent = beyond ? beyond * vast : std::clamp(exponent, -vast, vast);
+            // As many of its digits as are of the integer, the rest of which must be zeros: then zeros, if too few
+            const long long kept = count + exponent + places;
+            std::int64_t magnitude = 0;
+            for (long long i = 0; valid && i != count; ++i)
+            {
+                const long digit = PyLong_AsLong(PyTuple_GET_ITEM(digits, static_cast<Py_ssize_t>(i)));
+                // Before it is of another digit, which may be more than an integer holds
+                valid = i < kept ? magnitude < limit / 10 : digit == 0;
+                if (valid && i < kept)
+                    magnitude = magnitude * 10 + digit;
+            }
+            for (long long i = count; valid && magnitude && i < kept; ++i)
+                if ((valid = magnitude < limit / 10))
+                    magnitude *= 10;
+            value = PyObject_IsTrue(PyTuple_GET_ITEM(parts, 0)) ? -magnitude : magnitude;
+        }
+        if (PyErr_Occurred())
+        {
+            PyErr_Clear();
+            valid = false;
+        }
+        Py_XDECREF(parts);
+        return valid;
+    }
+
     inline bool is_exactly(PyObject* o, PyTypeObject* type)
     {
         return Py_TYPE(o) == type;
+    }
+
+    // The date and time of day of a datetime, whatever its timezone: as microseconds since 1970-01-01T00:00
+    inline std::chrono::microseconds date_and_time(PyObject* o)
+    {
+        const std::chrono::sys_days day = std::chrono::year{PyDateTime_GET_YEAR(o)} /
+                                          std::chrono::month{static_cast<unsigned>(PyDateTime_GET_MONTH(o))} /
+                                          std::chrono::day{static_cast<unsigned>(PyDateTime_GET_DAY(o))};
+        // In microseconds from the first, as the minutes of ten thousand years are more than those of MSVC hold
+        return std::chrono::microseconds{day.time_since_epoch()} + std::chrono::hours{PyDateTime_DATE_GET_HOUR(o)} +
+               std::chrono::minutes{PyDateTime_DATE_GET_MINUTE(o)} +
+               std::chrono::seconds{PyDateTime_DATE_GET_SECOND(o)} +
+               std::chrono::microseconds{PyDateTime_DATE_GET_MICROSECOND(o)};
+    }
+
+    // The datetime of that date and time of day, in a timezone or None
+    inline PyObject* datetime(std::chrono::microseconds since_epoch, PyObject* tzinfo)
+    {
+        auto* api = datetime_api();
+        const auto day = std::chrono::floor<std::chrono::days>(since_epoch);
+        const std::chrono::year_month_day ymd{std::chrono::sys_days{day}};
+        const std::chrono::hh_mm_ss time{since_epoch - day};
+        return api->DateTime_FromDateAndTime(
+            static_cast<int>(ymd.year()), static_cast<int>(static_cast<unsigned>(ymd.month())),
+            static_cast<int>(static_cast<unsigned>(ymd.day())), static_cast<int>(time.hours().count()),
+            static_cast<int>(time.minutes().count()), static_cast<int>(time.seconds().count()),
+            static_cast<int>(time.subseconds().count()), tzinfo, api->DateTimeType);
     }
 
     // The microseconds of a timedelta, if they fit
@@ -163,6 +257,65 @@ struct type_caster<dataclass_native::Bytes>
     }
 };
 
+// decimal.Decimal, exactly: one of no more places than it holds, which it is read back with
+template <int Places>
+struct type_caster<dataclass_native::Decimal<Places>>
+{
+    using Decimal = dataclass_native::Decimal<Places>;
+    NB_TYPE_CASTER(Decimal, const_name("decimal.Decimal"))
+
+    bool from_python(handle src, uint32_t, cleanup_list*) noexcept
+    {
+        return dataclass_native::python::unscaled(src.ptr(), Places, Decimal::limit, value.unscaled);
+    }
+
+    static handle from_cpp(const Value& value, rv_policy, cleanup_list*) noexcept
+    {
+        // From its digits, which is exact whatever Python's context
+        PyObject* type = dataclass_native::python::decimal_type();
+        return type ? PyObject_CallFunction(type, "s", value.str().c_str()) : nullptr;
+    }
+};
+
+// uuid.UUID, exactly
+template <>
+struct type_caster<dataclass_native::Uuid>
+{
+    NB_TYPE_CASTER(dataclass_native::Uuid, const_name("uuid.UUID"))
+
+    bool from_python(handle src, uint32_t, cleanup_list*) noexcept
+    {
+        PyObject* type = dataclass_native::python::uuid_type();
+        if (!type || reinterpret_cast<PyObject*>(Py_TYPE(src.ptr())) != type)
+            return false;
+        PyObject* bytes = PyObject_GetAttrString(src.ptr(), "bytes");
+        const bool valid = bytes && PyBytes_Check(bytes) && PyBytes_GET_SIZE(bytes) == 16;
+        if (valid)
+            std::memcpy(value.bytes.data(), PyBytes_AS_STRING(bytes), 16);
+        else
+            PyErr_Clear();
+        Py_XDECREF(bytes);
+        return valid;
+    }
+
+    static handle from_cpp(const Value& value, rv_policy, cleanup_list*) noexcept
+    {
+        PyObject* type = dataclass_native::python::uuid_type();
+        if (!type)
+            return {};
+        try
+        {
+            const bytes held(reinterpret_cast<const char*>(value.bytes.data()), value.bytes.size());
+            return handle(type)(arg("bytes") = held).release();
+        }
+        catch (python_error& error)
+        {
+            error.restore();
+            return {};
+        }
+    }
+};
+
 template <>
 struct type_caster<dataclass_native::Date>
 {
@@ -267,27 +420,36 @@ struct type_caster<dataclass_native::DateTime>
             }
         }
 
-        const std::chrono::sys_days day = std::chrono::year{PyDateTime_GET_YEAR(o)} /
-                                          std::chrono::month{static_cast<unsigned>(PyDateTime_GET_MONTH(o))} /
-                                          std::chrono::day{static_cast<unsigned>(PyDateTime_GET_DAY(o))};
-        value = day + std::chrono::hours{PyDateTime_DATE_GET_HOUR(o)} +
-                std::chrono::minutes{PyDateTime_DATE_GET_MINUTE(o)} +
-                std::chrono::seconds{PyDateTime_DATE_GET_SECOND(o)} +
-                std::chrono::microseconds{PyDateTime_DATE_GET_MICROSECOND(o)} - offset;
+        value = Value{dataclass_native::python::date_and_time(o) - offset};
         return true;
     }
 
     static handle from_cpp(const Value& value, rv_policy, cleanup_list*) noexcept
     {
-        auto* api = dataclass_native::python::datetime_api();
-        const auto day = std::chrono::floor<std::chrono::days>(value);
-        const std::chrono::year_month_day ymd{day};
-        const std::chrono::hh_mm_ss time{value - day};
-        return api->DateTime_FromDateAndTime(
-            static_cast<int>(ymd.year()), static_cast<int>(static_cast<unsigned>(ymd.month())),
-            static_cast<int>(static_cast<unsigned>(ymd.day())), static_cast<int>(time.hours().count()),
-            static_cast<int>(time.minutes().count()), static_cast<int>(time.seconds().count()),
-            static_cast<int>(time.subseconds().count()), api->TimeZone_UTC, api->DateTimeType);
+        return dataclass_native::python::datetime(value.time_since_epoch(),
+                                                  dataclass_native::python::datetime_api()->TimeZone_UTC);
+    }
+};
+
+// A datetime with no timezone
+template <>
+struct type_caster<dataclass_native::NaiveDateTime>
+{
+    NB_TYPE_CASTER(dataclass_native::NaiveDateTime, const_name("datetime.datetime"))
+
+    bool from_python(handle src, uint32_t, cleanup_list*) noexcept
+    {
+        PyObject* o = src.ptr();
+        if (!dataclass_native::python::is_exactly(o, dataclass_native::python::datetime_api()->DateTimeType) ||
+            PyDateTime_DATE_GET_TZINFO(o) != Py_None)
+            return false;
+        value = Value{dataclass_native::python::date_and_time(o)};
+        return true;
+    }
+
+    static handle from_cpp(const Value& value, rv_policy, cleanup_list*) noexcept
+    {
+        return dataclass_native::python::datetime(value.time_since_epoch(), Py_None);
     }
 };
 

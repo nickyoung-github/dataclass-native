@@ -4,10 +4,13 @@ Annotations for schema fields, beyond the builtin types:
 - Sized numbers, e.g. Int32 or Float32 (int and float are 64-bit)
 - Shared[T]: the field shares its value, rather than holding its own copy, and is serialised by reference
 - DiscriminatedUnion[A, B, ...]: a union serialised with a tag naming the member type
+- NaiveDatetime: a datetime with no timezone
+- DecimalPlaces(2): the number of decimal places of a Decimal
 
 None of these depend on the rest of dataclass_native: to type checkers, they are the types they annotate.
 """
 
+import datetime as dt
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, TypeVar, Union
 
@@ -21,6 +24,16 @@ class IntSpec:
 @dataclass(frozen=True)
 class FloatSpec:
     bits: int
+
+
+@dataclass(frozen=True)
+class DecimalPlaces:
+    """
+    Annotated metadata giving the number of decimal places which a Decimal field holds: Annotated[Decimal,
+    DecimalPlaces(2)]. pydantic's Field(decimal_places=2) and condecimal(decimal_places=2) say the same.
+    """
+
+    decimal_places: int
 
 
 Int8 = Annotated[int, IntSpec(8)]
@@ -49,8 +62,22 @@ class DiscriminatedMarker:
         return "Discriminated"
 
 
+class NaiveMarker:
+    """Annotated metadata marking a datetime as having no timezone"""
+
+    def __repr__(self) -> str:
+        return "Naive"
+
+
 SHARED = SharedMarker()
 DISCRIMINATED = DiscriminatedMarker()
+NAIVE = NaiveMarker()
+
+NaiveDatetime = Annotated[dt.datetime, NAIVE]
+"""
+A datetime with no timezone: a date and a time of day, wherever it is, not an instant. A plain datetime must have a
+timezone. pydantic's NaiveDatetime means the same.
+"""
 
 T = TypeVar("T")
 

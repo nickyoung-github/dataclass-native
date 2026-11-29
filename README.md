@@ -78,6 +78,9 @@ Classes must be frozen. Mutable classes may be considered in future but for now 
 
 Containers are `tuple[T, ...]`, `tuple[A, B]`, `frozenset[T]` and `Mapping[K, V]`.
 
+Beyond the builtin types and those of `datetime`, a field may be a `UUID`, a `NaiveDatetime` (a `datetime` must have a
+timezone), and a `Decimal` of a given number of decimal places: `Annotated[Decimal, DecimalPlaces(2)]`.
+
 A field may also be a numpy array of numbers: `points: Vector[np.float64]` or `surface: Matrix[np.float64]`, from
 `dataclass_native.arrays`, or of more dimensions as numpy annotates it:
 `np.ndarray[tuple[int, int, int], np.dtype[np.uint8]]`. Unlike a tuple, it is not copied when read: the array you

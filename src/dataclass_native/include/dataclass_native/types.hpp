@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -24,6 +25,9 @@ namespace dataclass_native
     // A timezone-aware datetime.datetime: an instant, as microseconds since the epoch, UTC
     using DateTime = std::chrono::sys_time<std::chrono::microseconds>;
 
+    // A datetime.datetime with no timezone: a date and a time of day, as microseconds since 1970-01-01T00:00
+    using NaiveDateTime = std::chrono::local_time<std::chrono::microseconds>;
+
     // datetime.timedelta
     using TimeDelta = std::chrono::microseconds;
 
@@ -33,6 +37,44 @@ namespace dataclass_native
         std::chrono::microseconds since_midnight{};
 
         friend auto operator<=>(const TimeOfDay&, const TimeOfDay&) = default;
+    };
+
+    // uuid.UUID: its 16 bytes, in the order in which it is written as text, which is that it is ordered by
+    struct Uuid
+    {
+        std::array<std::uint8_t, 16> bytes{};
+
+        friend auto operator<=>(const Uuid&, const Uuid&) = default;
+    };
+
+    // decimal.Decimal, of a fixed number of decimal places: the integer which is that many places of it, so 1.50 of
+    // two places is 150. Added, subtracted and compared as that integer is.
+    template <int Places>
+    struct Decimal
+    {
+        static constexpr std::int64_t limit = 1'000'000'000'000'000'000;
+
+        std::int64_t unscaled{};
+
+        // Whether it is of no more than 18 digits: one of more is not written
+        bool fits() const
+        {
+            return unscaled > -limit && unscaled < limit;
+        }
+
+        // Its digits, with a point before the last Places of them: as it is written
+        std::string str() const
+        {
+            const auto magnitude = static_cast<std::uint64_t>(unscaled);
+            std::string digits = std::to_string(unscaled < 0 ? 0 - magnitude : magnitude);
+            if (digits.size() <= static_cast<std::size_t>(Places))
+                digits.insert(0, static_cast<std::size_t>(Places) + 1 - digits.size(), '0');
+            if (Places)
+                digits.insert(digits.size() - static_cast<std::size_t>(Places), 1, '.');
+            return unscaled < 0 ? "-" + digits : digits;
+        }
+
+        friend auto operator<=>(const Decimal&, const Decimal&) = default;
     };
 
     // Shared[T]: an immutable value, shared rather than copied, and compared by value (as Rust's Arc<T>).

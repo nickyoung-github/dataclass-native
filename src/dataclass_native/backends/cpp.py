@@ -314,10 +314,21 @@ class _ModuleGenerator:
             case s.Str():
                 self.__std_includes.add("string")
                 return "std::string"
-            case s.Bytes() | s.Date() | s.Time() | s.DateTime() | s.TimeDelta():
+            case (
+                s.Bytes()
+                | s.Date()
+                | s.Time()
+                | s.DateTime()
+                | s.NaiveDateTime()
+                | s.TimeDelta()
+                | s.Uuid()
+            ):
                 self.__runtime = True
                 name = "TimeOfDay" if isinstance(t, s.Time) else type(t).__name__
                 return f"{RUNTIME}::{name}"
+            case s.Decimal(places):
+                self.__runtime = True
+                return f"{RUNTIME}::Decimal<{places}>"
             case s.EnumRef(module, name) | s.StructRef(module, name):
                 return self.__name(module, name)
             case s.Optional(inner):
@@ -378,8 +389,17 @@ class _ModuleGenerator:
             case s.DateTime():
                 micros = (v - _EPOCH) // dt.timedelta(microseconds=1)
                 return f"{self.type(t)}{{std::chrono::microseconds{{{micros}}}}}"
+            case s.NaiveDateTime():
+                micros = (v - _EPOCH.replace(tzinfo=None)) // dt.timedelta(
+                    microseconds=1
+                )
+                return f"{self.type(t)}{{std::chrono::microseconds{{{micros}}}}}"
             case s.TimeDelta():
                 return f"{self.type(t)}{{{v // dt.timedelta(microseconds=1)}}}"
+            case s.Decimal():
+                return f"{self.type(t)}{{{_int(t.unscaled(v), 64, True)}}}"
+            case s.Uuid():
+                return f"{self.type(t)}{{{{{{{', '.join(f'0x{b:02x}' for b in v.bytes)}}}}}}}"
             case s.EnumRef():
                 return f"{self.type(t)}::{identifier(v.name)}"
             case s.StructRef():

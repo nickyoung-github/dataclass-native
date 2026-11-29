@@ -6,6 +6,7 @@ from ._native import NativeBindingError, is_native, native, native_function
 from ._wire import from_msgpack, to_msgpack
 from .cli import cmake_dir, include_dir
 from .types import (
+    DecimalPlaces,
     DiscriminatedUnion,
     Float32,
     Float64,
@@ -13,6 +14,7 @@ from .types import (
     Int16,
     Int32,
     Int64,
+    NaiveDatetime,
     Shared,
     UInt8,
     UInt16,
@@ -23,6 +25,7 @@ from .types import (
 __all__ = (
     "ENV_VAR",
     "ArrowTables",
+    "DecimalPlaces",
     "DiscriminatedUnion",
     "Float32",
     "Float64",
@@ -31,6 +34,7 @@ __all__ = (
     "Int32",
     "Int64",
     "Mode",
+    "NaiveDatetime",
     "NativeBindingError",
     "Shared",
     "UInt8",

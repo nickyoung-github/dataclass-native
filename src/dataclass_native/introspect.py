@@ -6,8 +6,10 @@ of @native classes are called, which in strict mode needs the binding being gene
 """
 
 import datetime as dt
+import decimal
 import sys
 import typing
+import uuid
 from collections import abc
 from collections.abc import Iterable, Iterator
 from dataclasses import MISSING, Field, fields, is_dataclass
@@ -19,7 +21,13 @@ from typing import Annotated, Any, get_args, get_origin, get_type_hints
 from . import schema as s
 from ._native import _registry, is_native, native_info
 from .schema import SchemaError
-from .types import DiscriminatedMarker, FloatSpec, IntSpec, SharedMarker
+from .types import (
+    DiscriminatedMarker,
+    FloatSpec,
+    IntSpec,
+    NaiveMarker,
+    SharedMarker,
+)
 
 _SCALARS: dict[type, s.Type] = {
     bool: s.Bool(),
@@ -31,6 +39,7 @@ _SCALARS: dict[type, s.Type] = {
     dt.time: s.Time(),
     dt.datetime: s.DateTime(),
     dt.timedelta: s.TimeDelta(),
+    uuid.UUID: s.Uuid(),
 }
 
 # Containers which are, or may be, mutable: unsupported, with the immutable type to use instead
@@ -217,7 +226,11 @@ class _Builder:
             base, *metadata = get_args(tp)
             shared = shared or any(isinstance(m, SharedMarker) for m in metadata)
             discriminated = any(isinstance(m, DiscriminatedMarker) for m in metadata)
-            resolved = self.__resolve(base, where, shared, discriminated)
+            resolved = (
+                _decimal(metadata, where)
+                if base is decimal.Decimal
+                else self.__resolve(base, where, shared, discriminated)
+            )
 
             for m in metadata:
                 if isinstance(m, IntSpec):
@@ -232,6 +245,10 @@ class _Builder:
                             f"{where}: {m} applies only to float, with 32 or 64 bits"
                         )
                     resolved = s.Float(m.bits)
+                elif isinstance(m, NaiveMarker):
+                    if not isinstance(resolved, s.DateTime):
+                        raise SchemaError(f"{where}: {m} applies only to datetime")
+                    resolved = s.NaiveDateTime()
 
             return resolved
 
@@ -308,6 +325,14 @@ class _Builder:
 
         if tp in _SCALARS:
             return _SCALARS[tp]
+        if tp is decimal.Decimal:
+            return _decimal((), where)
+        if pydantic := sys.modules.get("pydantic"):
+            # Which say whether a datetime has a timezone, as ours do
+            if tp is pydantic.NaiveDatetime:
+                return s.NaiveDateTime()
+            if tp is pydantic.AwareDatetime:
+                return s.DateTime()
 
         if issubclass(tp, Enum):
             if issubclass(tp, Flag):
@@ -499,6 +524,20 @@ def _array(np: Any, tp: Any, where: str) -> s.Array:
     )
 
 
+def _decimal(metadata: Iterable[Any], where: str) -> s.Decimal:
+    """The type of a Decimal, whose number of decimal places is in its annotation: ours, or pydantic's"""
+    for m in metadata:
+        # pydantic's Field holds what it was given in its own metadata
+        for item in (m, *(getattr(m, "metadata", None) or ())):
+            places = getattr(item, "decimal_places", None)
+            if type(places) is int and 0 <= places <= s.DECIMAL_DIGITS:
+                return s.Decimal(places)
+    raise SchemaError(
+        f"{where}: a Decimal needs its number of decimal places, of 0 to {s.DECIMAL_DIGITS}: "
+        "Annotated[Decimal, DecimalPlaces(2)]"
+    )
+
+
 def _arrays_alone(t: s.Type, where: str) -> s.Type:
     """t, having checked that an array is not within a container"""
     alone = t.inner if isinstance(t, s.Optional) else t
@@ -524,7 +563,10 @@ def _tag(t: s.Type) -> str | None:
             | s.Date()
             | s.Time()
             | s.DateTime()
+            | s.NaiveDateTime()
             | s.TimeDelta()
+            | s.Uuid()
+            | s.Decimal()
         ):
             return type(t).__name__.lower()
         case s.EnumRef(cls=cls):

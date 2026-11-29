@@ -7,9 +7,12 @@ object is stored natively: then the C++ of dataclass_native/msgpack.hpp writes a
 """
 
 import datetime as dt
+import decimal
 import math
+import re
 import struct
 import sys
+import uuid
 from collections.abc import Callable, Mapping
 from typing import Any, overload
 from weakref import WeakKeyDictionary
@@ -26,6 +29,10 @@ TIMESTAMP = -1
 
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 _EPOCH_DAY = dt.date(1970, 1, 1).toordinal()
+# What a Decimal is written as: digits, with no exponent
+_DECIMAL = re.compile(r"-?[0-9]+(\.[0-9]+)?", re.ASCII)
+# Of a datetime with no timezone
+_LOCAL_EPOCH = dt.datetime(1970, 1, 1)
 _MICROSECOND = dt.timedelta(microseconds=1)
 _SECOND = dt.timedelta(seconds=1)
 _DAY_MICROSECONDS = 86_400_000_000
@@ -431,6 +438,21 @@ def _encoder(t: s.Type) -> _Encode:
         case s.Bytes():
             return _exactly(bytes, m.pack_bin)
 
+        case s.Decimal():
+
+            def number(value: Any, out: bytearray, writer: _Writer):
+                if type(value) is not decimal.Decimal:
+                    raise _Invalid
+                try:
+                    m.pack_str(out, format(t.value(t.unscaled(value)), "f"))
+                except ValueError:
+                    raise _Invalid from None
+
+            return number
+
+        case s.Uuid():
+            return _exactly(uuid.UUID, lambda out, value: m.pack_bin(out, value.bytes))
+
         case s.Date():
             return _exactly(
                 dt.date,
@@ -446,6 +468,15 @@ def _encoder(t: s.Type) -> _Encode:
                 m.pack_int(out, seconds * 1_000_000 + value.microsecond)
 
             return time
+
+        case s.NaiveDateTime():
+
+            def local(value: Any, out: bytearray, writer: _Writer):
+                if type(value) is not dt.datetime or value.tzinfo is not None:
+                    raise _Invalid
+                m.pack_int(out, (value - _LOCAL_EPOCH) // _MICROSECOND)
+
+            return local
 
         case s.DateTime():
 
@@ -640,6 +671,22 @@ def _decoder(t: s.Type) -> _Decode:
         case s.Bytes():
             return _of(bytes)
 
+        case s.Decimal():
+
+            def number(wire: Any, reader: _Reader) -> Any:
+                if type(wire) is not str or not _DECIMAL.fullmatch(wire):
+                    raise _Invalid
+                try:
+                    return t.value(t.unscaled(decimal.Decimal(wire)))
+                except ValueError:
+                    raise _Invalid from None
+
+            return number
+
+        case s.Uuid():
+            # Which raises ValueError unless there are 16
+            return _of(bytes, lambda octets: uuid.UUID(bytes=octets))
+
         case s.Date():
             return _of(int, lambda days: dt.date.fromordinal(_EPOCH_DAY + days))
 
@@ -651,6 +698,12 @@ def _decoder(t: s.Type) -> _Decode:
                 return (dt.datetime.min + wire * _MICROSECOND).time()
 
             return time
+
+        case s.NaiveDateTime():
+            # Which raises OverflowError if beyond the years a datetime may be of
+            return _of(
+                int, lambda microseconds: _LOCAL_EPOCH + microseconds * _MICROSECOND
+            )
 
         case s.DateTime():
 

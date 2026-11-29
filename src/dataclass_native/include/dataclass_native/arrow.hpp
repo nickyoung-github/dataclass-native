@@ -546,6 +546,49 @@ namespace dataclass_native::arrow
             }
         };
 
+        // A Decimal: Arrow's decimal128, of 18 digits, which is its integer in 128 bits
+        template <int Places>
+        struct Column<Decimal<Places>> : Fixed<std::array<std::int64_t, 2>>
+        {
+            static void discover(const Decimal<Places>&, Writer&)
+            {
+            }
+
+            void append(Decimal<Places> value, Writer&)
+            {
+                if (!value.fits())
+                    throw Error("A Decimal of more than 18 digits cannot be held");
+                const std::array<std::int64_t, 2> words{value.unscaled, value.unscaled < 0 ? -1 : 0};
+                this->put(words);
+            }
+
+            static ArrowSchema schema(std::string_view name, std::int64_t flags = ARROW_FLAG_NULLABLE)
+            {
+                return make_schema("d:18," + std::to_string(Places), name, {}, flags);
+            }
+        };
+
+        // A UUID: its 16 bytes, named as Arrow's arrow.uuid
+        template <>
+        struct Column<Uuid> : Fixed<Uuid>
+        {
+            static constexpr const char* format = "w:16";
+
+            static void discover(const Uuid&, Writer&)
+            {
+            }
+
+            void append(const Uuid& value, Writer&)
+            {
+                put(value);
+            }
+
+            static ArrowSchema schema(std::string_view name, std::int64_t flags = ARROW_FLAG_NULLABLE)
+            {
+                return make_schema(format, name, {}, flags, metadata("ARROW:extension:name", "arrow.uuid"));
+            }
+        };
+
         // A date or time, held as a number of the unit which its format names
         template <class T, class P>
         struct Temporal : Fixed<P>
@@ -591,6 +634,18 @@ namespace dataclass_native::arrow
             static constexpr const char* format = "tsu:UTC";
 
             void append(DateTime value, Writer&)
+            {
+                put(value.time_since_epoch().count());
+            }
+        };
+
+        // A timestamp of no timezone
+        template <>
+        struct Column<NaiveDateTime> : Temporal<NaiveDateTime, std::int64_t>
+        {
+            static constexpr const char* format = "tsu:";
+
+            void append(NaiveDateTime value, Writer&)
             {
                 put(value.time_since_epoch().count());
             }
@@ -1322,6 +1377,45 @@ namespace dataclass_native::arrow
             }
         };
 
+        // A decimal128 of any number of digits, but of its own places
+        template <int Places>
+        struct View<Decimal<Places>> : Slots
+        {
+            View(const ArrowSchema& schema, const ArrowArray& array) : Slots{&checked(schema, array, 2, 0)}
+            {
+                const std::string_view format = schema.format;
+                const std::size_t comma = format.find(',');
+                if (!format.starts_with("d:") || comma == format.npos ||
+                    format.substr(comma + 1) != std::to_string(Places))
+                    unsupported();
+            }
+
+            Decimal<Places> get(std::int64_t index, Reader&) const
+            {
+                const auto words = value_at<std::array<std::int64_t, 2>>(*array, 1, array->offset + index);
+                const Decimal<Places> value{words[0]};
+                if (words[1] != (words[0] < 0 ? -1 : 0) || !value.fits())
+                    invalid();
+                return value;
+            }
+        };
+
+        // Whether or not the column is named as arrow.uuid
+        template <>
+        struct View<Uuid> : Slots
+        {
+            View(const ArrowSchema& schema, const ArrowArray& array) : Slots{&checked(schema, array, 2, 0)}
+            {
+                if (!has_format(schema, Column<Uuid>::format))
+                    unsupported();
+            }
+
+            Uuid get(std::int64_t index, Reader&) const
+            {
+                return value_at<Uuid>(*array, 1, array->offset + index);
+            }
+        };
+
         template <class T, class P>
         struct TemporalView : Slots
         {
@@ -1370,6 +1464,17 @@ namespace dataclass_native::arrow
             DateTime get(std::int64_t index, Reader&) const
             {
                 return DateTime{std::chrono::microseconds{number(index)}};
+            }
+        };
+
+        template <>
+        struct View<NaiveDateTime> : TemporalView<NaiveDateTime, std::int64_t>
+        {
+            using TemporalView::TemporalView;
+
+            NaiveDateTime get(std::int64_t index, Reader&) const
+            {
+                return NaiveDateTime{std::chrono::microseconds{number(index)}};
             }
         };
 

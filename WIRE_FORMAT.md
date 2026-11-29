@@ -20,7 +20,10 @@ the members of a union apart and to skip a field it does not know.
 | `datetime.date` | an integer: days since 1970-01-01 |
 | `datetime.time` | an integer: microseconds since midnight |
 | `datetime.timedelta` | an integer: microseconds |
+| `uuid.UUID` | binary: its 16 bytes |
+| `Decimal` | a string: its digits, with a point before its decimal places, as `-1.50` |
 | `datetime.datetime` | msgpack's timestamp, extension type -1 |
+| `NaiveDatetime` | an integer: microseconds since 1970-01-01T00:00, wherever it is |
 | an enum | a string: the member's name |
 | `X \| None` | `nil`, or `X` |
 | `tuple[X, ...]` | an array |
@@ -42,8 +45,8 @@ Details:
   `int`, which is written as a float.
 - **Timestamps** are written in the shortest of msgpack's three forms (4, 8 or 12 bytes) which holds the instant.
   A datetime holds microseconds, so the nanoseconds written are a multiple of 1000.
-- **Order.** Numbers, dates and times ascend by value; strings by code point, which is also the order of their
-  UTF-8 bytes; binary by byte; enums by the integer value of their members, not by name. This is the order in which
+- **Order.** Numbers, dates and times ascend by value, as do Decimals, though written as strings; strings by code point, which is also the order of their
+  UTF-8 bytes; binary and UUIDs by byte; enums by the integer value of their members, not by name. This is the order in which
   C++'s `std::set` and `std::map` hold them.
 - **Enums** are written by name, so that their values may be renumbered.
 - **A struct's fields** are all written, including those which have their default value.
@@ -52,7 +55,7 @@ Details:
   `float` member only if not.
 - **A discriminated union's tags** are: for a class, its tag (by default `module.QualName`, or that given to
   `@native(tag=...)`); for an enum, `module.QualName`; and for the rest `bool`, `int`, `int8` ... `uint64`,
-  `float`, `float32`, `str`, `bytes`, `date`, `time`, `datetime` and `timedelta`.
+  `float`, `float32`, `str`, `bytes`, `date`, `time`, `datetime`, `naivedatetime`, `timedelta`, `uuid` and `decimal`.
 
 For example, `Money(1.5, Currency.EUR)` is the 30 bytes:
 
@@ -101,6 +104,8 @@ through others.
 - An integer outside the range of its type is rejected, as is a timestamp which is not a whole number of
   microseconds, and an enum name which is not a member's.
 - A datetime is read as UTC, whatever timezone it was written from: it is an instant.
+- A Decimal is read from digits alone, with no exponent, of up to 18 in all. They may be of other decimal places
+  than the field's, as when those have changed, if no digit but a zero is lost.
 - Sets and maps are read whatever their order.
 - A map with a key twice is rejected, where the key is a field's or the map is a `Mapping`. Elsewhere, such as
   within a field which is ignored, a reader may not notice.
