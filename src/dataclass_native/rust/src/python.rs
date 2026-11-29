@@ -5,9 +5,11 @@ use crate::{
     Array, Bytes, Date, DateTime, Decimal, Indirect, Mutable, MutableArray, NaiveDateTime, Ordered, TimeDelta,
     TimeOfDay, Uuid,
 };
+pub use crate::fields::{maker, Field, Fields, Told};
 use pyo3::buffer::{Element, PyBuffer};
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::sync::PyOnceLock;
 use pyo3::types::{
     PyBool, PyBytes, PyCFunction, PyDate, PyDateAccess, PyDateTime, PyDelta, PyDeltaAccess, PyDict, PyFloat,
     PyFrozenSet, PyInt, PyList, PyModule, PySet, PyString, PyTime, PyTimeAccess, PyTuple, PyTzInfo, PyTzInfoAccess,
@@ -29,6 +31,17 @@ pub trait Native: Sized {
         self.to_native(py)
     }
 
+    /// As Python itself is to have it, not as to_native gives it for Python to convert: where it differs, and
+    /// can be made with what a field is told. Else None, and Python converts
+    fn to_python<'py>(&self, _py: Python<'py>, _told: &Told<'_, 'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        Ok(None)
+    }
+
+    /// From what Python itself has, likewise: or None, of what Python is to convert, or to say is wrong
+    fn from_python<'py>(_value: &Bound<'py, PyAny>, _told: &Told<'_, 'py>) -> PyResult<Option<Self>> {
+        Ok(None)
+    }
+
     /// Whether a value is of its kind, where that is quicker to tell than to read it: by which a union tells which
     /// of its members not to try
     fn is_native(_value: &Bound<'_, PyAny>) -> bool {
@@ -41,6 +54,36 @@ pub trait Frozen: Clone + Send + Sync + 'static {
     fn wrap(py: Python<'_>, held: Held<Self>) -> PyResult<Bound<'_, PyAny>>;
 
     fn unwrap(value: &Bound<'_, PyAny>) -> PyResult<Held<Self>>;
+
+    /// Writes to the struct which an object of the class holds: its own, which is first copied if it is held
+    /// elsewhere
+    fn write<R>(value: &Bound<'_, PyAny>, write: impl FnOnce(&mut Self) -> R) -> PyResult<R>;
+}
+
+/// Held by value: so a copy of it
+impl<T: Frozen> Native for T {
+    fn to_native<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        T::wrap(py, Held::new(self.clone()))
+    }
+
+    fn from_native(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        Ok((*T::unwrap(value)?).clone())
+    }
+
+    fn into_native<'py>(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        T::wrap(py, Held::new(self))
+    }
+
+    fn to_python<'py>(&self, py: Python<'py>, told: &Told<'_, 'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        if told.wraps.is_none() {
+            return Ok(None);
+        }
+        told.wrapped(self.to_native(py)?)
+    }
+
+    fn from_python<'py>(value: &Bound<'py, PyAny>, told: &Told<'_, 'py>) -> PyResult<Option<Self>> {
+        told.unwrapped(value).map(|handle| Self::from_native(&handle)).transpose()
+    }
 }
 
 /// What the class of a frozen struct holds: a struct of its own, shared so that nothing is copied to share it, or
@@ -454,6 +497,21 @@ impl<T: Native> Native for Option<T> {
             None => Ok(py.None().into_bound(py)),
         }
     }
+
+    fn to_python<'py>(&self, py: Python<'py>, told: &Told<'_, 'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        match self {
+            Some(value) => value.to_python(py, told),
+            None => Ok(Some(py.None().into_bound(py))),
+        }
+    }
+
+    fn from_python<'py>(value: &Bound<'py, PyAny>, told: &Told<'_, 'py>) -> PyResult<Option<Self>> {
+        if value.is_none() {
+            Ok(Some(None))
+        } else {
+            Ok(T::from_python(value, told)?.map(Some))
+        }
+    }
 }
 
 /// A list, which Python makes a tuple of: from a list or a tuple
@@ -478,8 +536,35 @@ impl<T: Native> Native for Vec<T> {
         Ok(PyList::new(py, items)?.into_any())
     }
 
+    /// A tuple, of what each is: if that is as to_native gives it, or can be made with what was told
+    fn to_python<'py>(&self, py: Python<'py>, told: &Told<'_, 'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let items = self.iter().map(|item| each_to(item, py, told)).collect::<PyResult<Option<Vec<_>>>>()?;
+        items.map(|items| Ok(PyTuple::new(py, items)?.into_any())).transpose()
+    }
+
+    /// From a tuple alone
+    fn from_python<'py>(value: &Bound<'py, PyAny>, told: &Told<'_, 'py>) -> PyResult<Option<Self>> {
+        let Ok(tuple) = value.cast_exact::<PyTuple>() else { return Ok(None) };
+        tuple.iter().map(|item| each_from(&item, told)).collect()
+    }
+
     fn is_native(value: &Bound<'_, PyAny>) -> bool {
         value.is_exact_instance_of::<PyList>() || value.is_exact_instance_of::<PyTuple>()
+    }
+}
+
+/// What a container holds, as Python is to have it
+fn each_to<'py, T: Native>(item: &T, py: Python<'py>, told: &Told<'_, 'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+    match item.to_python(py, told)? {
+        None if told.direct => item.to_native(py).map(Some),
+        made => Ok(made),
+    }
+}
+
+fn each_from<'py, T: Native>(item: &Bound<'py, PyAny>, told: &Told<'_, 'py>) -> PyResult<Option<T>> {
+    match T::from_python(item, told)? {
+        None if told.direct => T::from_native(item).map(Some),
+        taken => Ok(taken),
     }
 }
 
@@ -503,6 +588,19 @@ impl<T: Native + Ord> Native for BTreeSet<T> {
     fn is_native(value: &Bound<'_, PyAny>) -> bool {
         value.is_exact_instance_of::<PySet>() || value.is_exact_instance_of::<PyFrozenSet>()
     }
+
+    fn to_python<'py>(&self, py: Python<'py>, told: &Told<'_, 'py>) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let items = self.iter().map(|item| each_to(item, py, told)).collect::<PyResult<Option<Vec<_>>>>()?;
+        items.map(|items| Ok(PyFrozenSet::new(py, items)?.into_any())).transpose()
+    }
+
+    /// From a frozenset alone
+    fn from_python<'py>(value: &Bound<'py, PyAny>, told: &Told<'_, 'py>) -> PyResult<Option<Self>> {
+        if !value.is_exact_instance_of::<PyFrozenSet>() {
+            return Ok(None);
+        }
+        value.try_iter()?.map(|item| each_from(&item?, told)).collect()
+    }
 }
 
 impl<K: Native + Ord, V: Native> Native for BTreeMap<K, V> {
@@ -521,6 +619,15 @@ impl<K: Native + Ord, V: Native> Native for BTreeMap<K, V> {
 
     fn is_native(value: &Bound<'_, PyAny>) -> bool {
         value.is_exact_instance_of::<PyDict>()
+    }
+
+    /// From a dict alone, of what is as Python has it: read, it is as to_native gives it
+    fn from_python<'py>(value: &Bound<'py, PyAny>, told: &Told<'_, 'py>) -> PyResult<Option<Self>> {
+        if told.direct && value.is_exact_instance_of::<PyDict>() {
+            Self::from_native(value).map(Some)
+        } else {
+            Ok(None)
+        }
     }
 }
 
@@ -668,7 +775,10 @@ fn shared<'py, T: Number, const N: usize>(
 ) -> PyResult<Bound<'py, PyAny>> {
     let bytes = count * std::mem::size_of::<T>();
     let numbers = Bound::new(py, Numbers { _held: Box::new(held), at: at as usize, bytes, readonly })?;
-    let flat = py.import("numpy")?.call_method1("frombuffer", (numbers, T::DTYPE))?;
+    // Found once, as it is called for each array which is read
+    static FROM: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+    let from = FROM.get_or_try_init(py, || py.import("numpy")?.getattr("frombuffer").map(Bound::unbind))?;
+    let flat = from.bind(py).call1((numbers, T::DTYPE))?;
     if N == 1 {
         return Ok(flat);
     }
