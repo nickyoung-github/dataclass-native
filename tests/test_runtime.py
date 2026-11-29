@@ -488,7 +488,7 @@ def test_native_function_rejects():
         functions.renamed(FUND)
     with pytest.raises(TypeError, match="too many positional arguments"):
         _any(functions.nothing)(1, 2)
-    # By nanobind
+    # By the extension
     with pytest.raises(TypeError, match="incompatible function arguments"):
         functions.nothing(_any("1"))
     with pytest.raises(

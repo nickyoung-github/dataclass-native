@@ -27,12 +27,8 @@ MODULES = [
     "schemas.scalars",
     "schemas.mutable",
 ]
-# What an extension in Rust is yet to do, so the tests of it are not run: functions and Arrow
-TO_COME = [
-    "test_runtime.py::test_native_function",
-    "test_arrow.py::test_bound_objects_are_held_natively",
-    "test_arrays.py::test_native_function",
-]
+# What an extension in Rust is yet to do, so the test of it is not run: Arrow
+TO_COME = ["test_arrow.py::test_bound_objects_are_held_natively"]
 
 _MANIFEST = """\
 [package]
@@ -56,13 +52,15 @@ _LIBRARY = """\
 #![deny(warnings)]
 use pyo3::prelude::*;
 
+mod functions;
 #[allow(dead_code)]
 mod schemas;
 mod schemas_native;
 
 #[pymodule(name = "_native")]
 fn init(extension: &Bound<'_, PyModule>) -> PyResult<()> {
-    schemas_native::register(extension)
+    schemas_native::register(extension)?;
+    functions::register(extension)
 }
 """
 
@@ -166,6 +164,7 @@ def built(sources) -> Path:
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(source, encoding="utf-8")
     (crate / "src" / "lib.rs").write_text(_LIBRARY, encoding="utf-8")
+    shutil.copyfile(TESTS / "rust" / "functions.rs", crate / "src" / "functions.rs")
     (crate / "build.rs").write_text(_BUILD, encoding="utf-8")
     (crate / "Cargo.toml").write_text(
         _MANIFEST.format(runtime=rust_dir().as_posix()), encoding="utf-8"
@@ -193,6 +192,9 @@ def built(sources) -> Path:
         if (path := crate / "target" / "debug" / name).is_file()
     )
     shutil.copyfile(library, root / "schemas" / f"_native{EXTENSION_SUFFIXES[0]}")
+    # The functions of tests/schemas/functions.py are of schemas._functions, as C++ has them in an extension of their
+    # own. Those of Rust are in the one which has its classes, so this gives them as that
+    (root / "schemas" / "_functions.py").write_text("from ._native import *\n")
     return root
 
 
@@ -246,3 +248,39 @@ def test_the_extension_holds_them(built):
         "schemas._native.mutable",
         "schemas._native.mutable",
     ]
+
+
+def test_functions(built):
+    """Of the extension itself, as a project's are: which take a struct where it is, and whose errors are raised"""
+    script = """
+        from dataclass_native import native_function
+        from schemas.common import Currency, Money
+
+        @native_function("schemas._native")
+        def total(amounts: tuple[Money, ...], currency: Currency = Currency.USD) -> Money: ...
+
+        @native_function("schemas._native")
+        def amount(money: Money) -> float: ...
+
+        @native_function("schemas._native")
+        def halved(whole: int) -> int: ...
+
+        print(total((Money(1.0), Money(2.5), Money(4.0, Currency.EUR))).amount, amount(Money(1.5)), halved(4))
+        for wrong in 3, 2**70:
+            try:
+                halved(wrong)
+            except (ValueError, TypeError) as e:
+                print(type(e).__name__, e)
+    """
+    result = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(script)],
+        env=os.environ | {ENV_VAR: Mode.STRICT, "PYTHONPATH": str(built)},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    done, odd, great = result.stdout.splitlines()
+    assert (done, odd) == ("3.5 1.5 2", "ValueError 3 is odd")
+    # Then what Python says of it, which is not the same everywhere
+    assert great.startswith("TypeError incompatible function arguments: argument 1: ")

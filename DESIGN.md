@@ -256,8 +256,8 @@ the structs, by [pyo3](https://pyo3.rs), as nanobind does in those of C++.
 - pyo3 says an int which is too great for its field is an `OverflowError`: the runtime makes of it the
   `TypeError` which any value a field cannot be is.
 
-Not yet in Rust, so done by Python for what is held in it: msgpack, JSON and Arrow. Nor are functions, nor the
-descriptors of fields which C++ has, so a field is read and set by way of Python.
+Not yet in Rust, so done by Python for what is held in it: msgpack, JSON and Arrow. Nor are the descriptors of
+fields which C++ has, so a field is read and set by way of Python.
 
 ## Python runtime
 
@@ -361,6 +361,13 @@ nanobind extension, so that C++ written against the generated structs is called 
   Running the same tests in `pure` and `strict` modes therefore compares the two implementations.
 - Only positional parameters are supported, each annotated, as is what it returns.
 - Nothing checks that the C++ function's signature matches the Python one, until a call which nanobind rejects.
+- A function of Rust is in the extension which holds the classes, `pkg._native`, as a class of pyo3 is of the
+  extension it is built in: so that is what its `@native_function` names. `dataclass_native::python::function`
+  adds it, as nanobind's `def` does one of C++: a plain function of up to 8 arguments, each of which, and what it
+  gives, is a type which a field may be of, converted as a field is. So a frozen class is taken as its struct,
+  which is copied, or as a `Shared` or a `Held` of it, which is not, and what is given is not copied. A `Result`
+  it gives is raised if it is an error: as a `ValueError`, if not an exception of pyo3's. An argument it cannot
+  take is a `TypeError`, as nanobind's is.
 
 ### pydantic dataclasses
 
@@ -410,9 +417,9 @@ what an object is made from, before the native class checks it.
 5. Rust, for what is written in it to use the classes which Python has: analytics, say. **Done:** structs, enums
    and their defaults, generated as modules which cargo compiles, with a crate of the types they use which
    depends on nothing; and Python's objects stored in the structs, as they are in those of C++, by an extension
-   generated for pyo3, with arrays which share their numbers with numpy. To come: functions written in Rust,
-   called as those of C++ are; msgpack, JSON and Arrow in Rust, which Python does until then; the descriptors
-   of fields which C++ has; and an example built with maturin.
+   generated for pyo3, with arrays which share their numbers with numpy; and functions written in Rust,
+   called as those of C++ are. To come: msgpack, JSON and Arrow in Rust, which Python does until then; the
+   descriptors of fields which C++ has; and an example built with maturin.
 6. **Done:** classes which are not frozen, whose fields may be set, held by reference, and whose arrays may be
    written to. To come: lists.
 7. JSON. The aim is that pydantic's `TypeAdapter` reads what this writes, and this reads what it writes: not that

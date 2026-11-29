@@ -228,6 +228,9 @@ def _struct(struct: s.Struct) -> str:
             "    }\n\n"
             "    fn from_native(value: &Bound<'_, PyAny>) -> PyResult<Self> {\n"
             f"        Ok((*<{plain} as Frozen>::unwrap(value)?).clone())\n"
+            "    }\n\n"
+            "    fn into_native<'py>(self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {\n"
+            f"        <{plain} as Frozen>::wrap(py, Held::new(self))\n"
             "    }\n"
             "}\n"
         )
