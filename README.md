@@ -74,7 +74,9 @@ class Trade:
     executed: dt.datetime | None = None
 ```
 
-Classes must be frozen. Mutable classes may be considered in future but for now they cause too many problems.
+Classes are best frozen. One which is not may have its fields set, and what holds it holds that object, not a copy
+of it, as in Python: `order.customer.name = "Ann"` changes the customer. Its containers are still immutable, so are
+set whole.
 
 Containers are `tuple[T, ...]`, `tuple[A, B]`, `frozenset[T]` and `Mapping[K, V]`.
 
@@ -84,7 +86,8 @@ timezone), and a `Decimal` of a given number of decimal places: `Annotated[Decim
 A field may also be a numpy array of numbers: `points: Vector[np.float64]` or `surface: Matrix[np.float64]`, from
 `dataclass_native.arrays`, or of more dimensions as numpy annotates it:
 `np.ndarray[tuple[int, int, int], np.dtype[np.uint8]]`. Unlike a tuple, it is not copied when read: the array you
-get is a read-only view of the numbers in the C++ struct. This needs numpy: install `dataclass-native[numpy]`.
+get is a read-only view of the numbers in the C++ struct, or one you may write to if its class is not frozen. This
+needs numpy: install `dataclass-native[numpy]`.
 
 A class may also be a pydantic dataclass (`pydantic.dataclasses.dataclass(frozen=True)`), to validate and convert
 what its objects are made from. pydantic's `BaseModel` is not supported, it does unfortunate things like setting `__dict__` directly on objects and has complicated (and rather ugly) code in `__setattr__` etc, which interferes with the descriptors. `BaseModel` and descriptors are generally unhappy bedfellows.

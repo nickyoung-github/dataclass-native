@@ -34,7 +34,12 @@ NB_MODULE({{ extension }}, m)
     nanobind::class_<{{ struct.type }}>(m, "{{ struct.name }}")
         .def(nanobind::init<>())
 {% for field in struct.fields %}
+{% if struct.mutable %}
+        // A copy, as a view of a field would be of whatever it is set to next
+        .def_rw("{{ field.name }}", &{{ struct.type }}::{{ field.identifier }}, nanobind::rv_policy::copy)
+{% else %}
         .def_rw("{{ field.name }}", &{{ struct.type }}::{{ field.identifier }})
+{% endif %}
 {% endfor %}
         .def("__msgpack__", &dataclass_native::python::to_msgpack<{{ struct.type }}>)
 {% if struct.arrow %}

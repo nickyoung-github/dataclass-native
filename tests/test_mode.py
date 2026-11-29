@@ -40,10 +40,6 @@ def test_native_with_tag():
     [
         (lambda: type("NotADataclass", (), {}), "must be applied to a dataclass"),
         (
-            lambda: dataclass(type("Mutable", (), {"__annotations__": {"x": int}})),
-            "only frozen dataclasses",
-        ),
-        (
             lambda: dataclass(frozen=True, slots=True)(type("Slotted", (), {})),
             "dataclasses with slots are not supported",
         ),

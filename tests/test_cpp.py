@@ -275,7 +275,7 @@ def test_cli_writes_only_changes(tmp_path, capsys):
         main(["generate", "cpp", "--package", "schemas", "--out", str(tmp_path)]) == 0
     )
     written = capsys.readouterr().out.split()
-    assert len(written) == 8
+    assert len(written) == 9
 
     assert (
         main(["generate", "cpp", "--package", "schemas", "--out", str(tmp_path)]) == 0
@@ -585,6 +585,7 @@ _ARROW_PROGRAM = """
 
 #include "schemas/arrays.hpp"
 #include "schemas/kinds.hpp"
+#include "schemas/mutable.hpp"
 #include "schemas/scalars.hpp"
 #include "schemas/sub/inner.hpp"
 #include "schemas/trades.hpp"
@@ -670,10 +671,10 @@ int main()
     curve.ids = Array<std::int32_t>{{1, -2}};
     curve.octets = Array<std::uint8_t>{{0, 255}};
     const arrays::Curve copy = curve;
-    assert(copy == curve && copy.points.ptr() == curve.points.ptr() && copy.points->size() == 2);
-    assert(curve != arrays::Curve{.name = "usd"} && arrays::Curve{}.points->empty());
+    assert(copy == curve && copy.points.ptr() == curve.points.ptr() && copy.points.size() == 2);
+    assert(curve != arrays::Curve{.name = "usd"} && arrays::Curve{}.points.size() == 0);
     const auto curves = round_trip<arrays::Curve>({curve, arrays::Curve{}}, 0);
-    assert((*curves[0].points)[1] == 1.5 && curves[1].points->empty() && !curves[1].ids);
+    assert((*curves[0].points)[1] == 1.5 && curves[1].points.size() == 0 && !curves[1].ids);
     round_trip<arrays::Book>({arrays::Book{.curves = {curve, curve}, .base = curve}}, 0);
     const auto packed = dataclass_native::msgpack::to_msgpack(curve);
     assert(dataclass_native::msgpack::from_msgpack<arrays::Curve>(packed) == curve);
@@ -750,6 +751,37 @@ int main()
     {
     }
 
+    // Objects which are not frozen, which the copies of what holds them share
+    using dataclass_native::Mutable;
+    const Mutable<mutable_::Customer> ann{mutable_::Customer{.name = "ann", .address = {.city = "London"}}};
+    mutable_::Order order{.customer = ann, .amount = 9.5, .others = {ann}};
+    const mutable_::Order shares = order;
+    shares.customer->name = "amy";
+    assert(order.customer->name == "amy" && order.others[0]->name == "amy" && shares == order);
+    assert(order.customer.ptr() == ann.ptr() && !mutable_::Order{}.customer);
+    mutable_::Order other{.customer = mutable_::Customer{.name = "amy", .address = {.city = "London"}}};
+    assert(other.customer == ann && other.customer.ptr() != ann.ptr());
+    order.either = ann;
+    const auto read_orders = round_trip<mutable_::Order>({order, other}, 0);
+    // Read as an object for each time it was held
+    assert(read_orders[0].customer.ptr() != read_orders[0].others[0].ptr());
+    const auto order_packed = dataclass_native::msgpack::to_msgpack(order);
+    assert(dataclass_native::msgpack::from_msgpack<mutable_::Order>(order_packed) == order);
+
+    // Whose arrays may be written to, by all which hold them
+    using dataclass_native::MutableArray;
+    mutable_::Path path{.points = MutableArray<double>{{1.0, 2.0}}};
+    path.grid = MutableArray<std::int32_t, 2>{{1, 2, 3, 4}, {2, 2}};
+    const mutable_::Path same = path;
+    (*path.points)[0] = 5.0;
+    (*path.grid)(1, 0) = 9;
+    assert((*same.points)[0] == 5.0 && (*same.grid)(1, 0) == 9 && same == path);
+    const auto read_paths = round_trip<mutable_::Path>({path, mutable_::Path{}}, 0);
+    read_paths[0].points(1) = 0.0;
+    assert(path.points(1) == 2.0 && read_paths[0] != path);
+    const auto path_packed = dataclass_native::msgpack::to_msgpack(path);
+    assert(dataclass_native::msgpack::from_msgpack<mutable_::Path>(path_packed) == path);
+
     std::cout << "ok" << std::endl;
     return 0;
 }
@@ -759,7 +791,13 @@ int main()
 @needs_compiler
 def test_arrow_in_cpp_alone(tmp_path):
     """Objects are held in Arrow tables, and read from them, with no Arrow library"""
-    modules = [*SCHEMA_MODULES, "schemas.kinds", "schemas.arrays", "schemas.scalars"]
+    modules = [
+        *SCHEMA_MODULES,
+        "schemas.kinds",
+        "schemas.arrays",
+        "schemas.scalars",
+        "schemas.mutable",
+    ]
     headers = cpp.generate(build_schema(modules))
     assert _run(tmp_path, headers, _ARROW_PROGRAM).strip() == "ok"
 

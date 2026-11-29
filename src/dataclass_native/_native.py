@@ -130,11 +130,6 @@ def _validate(cls: Any):
             f"@native must be applied to a dataclass, above @dataclass, not to {cls!r}"
         )
 
-    if not cls.__dataclass_params__.frozen:  # pyright: ignore[reportAttributeAccessIssue]
-        raise TypeError(
-            f"{cls.__qualname__}: only frozen dataclasses are supported: use @dataclass(frozen=True)"
-        )
-
     if "__slots__" in vars(cls):
         raise TypeError(
             f"{cls.__qualname__}: dataclasses with slots are not supported, as fields are stored natively"
@@ -197,7 +192,9 @@ def _compare_arrays(cls: Any):
         return hash(key(self))
 
     cls.__eq__ = __eq__
-    cls.__hash__ = __hash__
+    if cls.__dataclass_params__.frozen:
+        # One which is not has none, as its fields may be set
+        cls.__hash__ = __hash__
 
 
 def _install_binding(cls: type, required: bool):

@@ -36,6 +36,8 @@ _LOCAL_EPOCH = dt.datetime(1970, 1, 1)
 _MICROSECOND = dt.timedelta(microseconds=1)
 _SECOND = dt.timedelta(seconds=1)
 _DAY_MICROSECONDS = 86_400_000_000
+# As deeply as what is read may be nested
+_MAX_DEPTH = 256
 _BYTE = s.Int(8, signed=False)
 
 
@@ -53,6 +55,8 @@ class _Writer:
         """By id of a shared object, the index of its table and its row"""
         self.shared: list[Any] = []
         """The shared objects, kept so that no other object comes to have an id of theirs"""
+        self.depth = 0
+        """How many objects which are not frozen what is being written is within"""
 
 
 class _Reader:
@@ -343,7 +347,7 @@ def _numbers(t: s.Array) -> Callable[[Any], tuple[Any, ...]]:
 
 def _array(t: s.Array) -> Callable[..., Any]:
     """Gives the array of the type which holds some numbers, of a shape if it is of more than one dimension: one
-    which cannot be written to, as natively"""
+    which can be written to only if the type's can, as natively"""
     np = sys.modules["numpy"]
     dtype = np.dtype(t.dtype)
 
@@ -357,7 +361,7 @@ def _array(t: s.Array) -> Callable[..., Any]:
             ):
                 raise _Invalid
             value = value.reshape(shape)
-        value.flags.writeable = False
+        value.flags.writeable = t.writeable
         return value
 
     return array
@@ -375,6 +379,20 @@ def _exactly(typ: type, pack: Callable[[bytearray, Any], None]) -> _Encode:
 def _encoder(t: s.Type) -> _Encode:
     """Writes a value of the type, raising _Invalid if it is not one"""
     if cls := _struct_class(t):
+        if isinstance(t, s.StructRef) and t.mutable:
+
+            def nested(value: Any, out: bytearray, writer: _Writer):
+                # Which only an object that is not frozen may do
+                if writer.depth == _MAX_DEPTH:
+                    raise ValueError(
+                        "An object which holds itself, or is too deeply nested, cannot be written"
+                    )
+                writer.depth += 1
+                _codec(cls).encode(value, out, writer)
+                writer.depth -= 1
+
+            return nested
+
         if not isinstance(t, s.Shared):
             # Its codec is found when used, not now, as the type may be recursive
             return lambda value, out, writer: _codec(cls).encode(value, out, writer)
