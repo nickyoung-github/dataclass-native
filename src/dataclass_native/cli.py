@@ -1,6 +1,7 @@
 """
 dataclass-native generate cpp --package my_schemas --out generated/include
 dataclass-native generate nanobind --package my_schemas --out generated
+dataclass-native generate rust --package my_schemas --out src
 dataclass-native include-dir
 dataclass-native cmake-dir
 """
@@ -18,6 +19,11 @@ from ._native import extension_name
 def include_dir() -> Path:
     """The directory holding dataclass_native's C++ headers, which generated headers include"""
     return Path(__file__).parent / "include"
+
+
+def rust_dir() -> Path:
+    """The directory of dataclass_native's Rust crate, which generated Rust uses: to depend on by path"""
+    return Path(__file__).parent / "rust"
 
 
 def cmake_dir() -> Path:
@@ -61,8 +67,9 @@ def main(argv: list[str] | None = None) -> int:
     generate = commands.add_parser("generate", help="Generate code from schema modules")
     generate.add_argument(
         "language",
-        choices=["cpp", "nanobind"],
-        help="cpp: headers. nanobind: also the sources of the Python extension modules binding them",
+        choices=["cpp", "nanobind", "rust"],
+        help="cpp: headers. nanobind: also the sources of the Python extension modules binding them. "
+        "rust: modules of structs",
     )
     generate.add_argument(
         "-m",
@@ -88,11 +95,20 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser(
         "cmake-dir", help="Print the directory of dataclass_native's CMake package"
     )
+    commands.add_parser(
+        "rust-dir",
+        help="Print the directory of dataclass_native's Rust crate, to depend on by path",
+    )
 
     args = parser.parse_args(argv)
 
     if args.command != "generate":
-        print(include_dir() if args.command == "include-dir" else cmake_dir())
+        directories = {
+            "include-dir": include_dir,
+            "cmake-dir": cmake_dir,
+            "rust-dir": rust_dir,
+        }
+        print(directories[args.command]())
         return 0
 
     if not args.module and not args.package:
@@ -101,14 +117,16 @@ def main(argv: list[str] | None = None) -> int:
     # Schema modules are imported to be described, not bound
     set_mode(Mode.PURE)
 
-    from .backends import bindings, cpp
+    from .backends import bindings, cpp, rust
     from .introspect import build_schema
     from .schema import SchemaError
 
     try:
         modules = [*args.module, *(m for p in args.package for m in _import_package(p))]
         schema = build_schema(modules)
-        files = cpp.generate(schema)
+        files = (
+            rust.generate(schema) if args.language == "rust" else cpp.generate(schema)
+        )
         if args.language == "nanobind":
             files |= bindings.generate(schema)
     except SchemaError as e:

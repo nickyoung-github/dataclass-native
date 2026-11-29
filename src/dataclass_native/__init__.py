@@ -5,7 +5,7 @@ from ._json import from_json, to_json
 from ._mode import ENV_VAR, Mode, mode, set_mode
 from ._native import NativeBindingError, is_native, native, native_function
 from ._wire import from_msgpack, to_msgpack
-from .cli import cmake_dir, include_dir
+from .cli import cmake_dir, include_dir, rust_dir
 from .types import (
     DecimalPlaces,
     DiscriminatedUnion,
@@ -52,6 +52,7 @@ __all__ = (
     "mode",
     "native",
     "native_function",
+    "rust_dir",
     "set_mode",
     "to_arrow",
     "to_json",

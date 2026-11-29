@@ -60,32 +60,32 @@ it is wrong, not missing.
 
 ## Types
 
-| Python | Schema model | C++ | Rust (planned) |
+| Python | Schema model | C++ | Rust |
 |---|---|---|---|
 | `bool` | `Bool` | `bool` | `bool` |
 | `int`, `Int8`…`Int64`, `UInt8`…`UInt64` | `Int(bits, signed)` | `std::int64_t` etc. | `i64` etc. |
 | `float`, `Float32` | `Float(bits)` | `double`, `float` | `f64`, `f32` |
 | `str` | `Str` | `std::string` | `String` |
-| `bytes` | `Bytes` | `dataclass_native::Bytes` (`std::vector<std::uint8_t>`) | `Vec<u8>` |
-| `datetime.date` | `Date` | `dataclass_native::Date` (`sys_days`) | |
-| `datetime.time` (no tz) | `Time` | `dataclass_native::TimeOfDay` | |
-| `datetime.datetime` (aware) | `DateTime` | `dataclass_native::DateTime` (µs since the epoch, UTC) | |
-| `NaiveDatetime` (no tz) | `NaiveDateTime` | `dataclass_native::NaiveDateTime` (`local_time`, in µs) | |
-| `datetime.timedelta` | `TimeDelta` | `dataclass_native::TimeDelta` (µs) | |
-| `uuid.UUID` | `Uuid` | `dataclass_native::Uuid` (its 16 bytes) | `[u8; 16]` |
-| `Annotated[Decimal, DecimalPlaces(2)]` | `Decimal(places)` | `dataclass_native::Decimal<2>` (a 64-bit integer of its places) | |
+| `bytes` | `Bytes` | `dataclass_native::Bytes` (`std::vector<std::uint8_t>`) | `dataclass_native::Bytes` (`Vec<u8>`) |
+| `datetime.date` | `Date` | `dataclass_native::Date` (`sys_days`) | `dataclass_native::Date` (days since 1970-01-01) |
+| `datetime.time` (no tz) | `Time` | `dataclass_native::TimeOfDay` | `dataclass_native::TimeOfDay` (µs since midnight) |
+| `datetime.datetime` (aware) | `DateTime` | `dataclass_native::DateTime` (µs since the epoch, UTC) | `dataclass_native::DateTime` (the same) |
+| `NaiveDatetime` (no tz) | `NaiveDateTime` | `dataclass_native::NaiveDateTime` (`local_time`, in µs) | `dataclass_native::NaiveDateTime` (µs) |
+| `datetime.timedelta` | `TimeDelta` | `dataclass_native::TimeDelta` (µs) | `dataclass_native::TimeDelta` (µs) |
+| `uuid.UUID` | `Uuid` | `dataclass_native::Uuid` (its 16 bytes) | `dataclass_native::Uuid` (`[u8; 16]`) |
+| `Annotated[Decimal, DecimalPlaces(2)]` | `Decimal(places)` | `dataclass_native::Decimal<2>` (a 64-bit integer of its places) | `dataclass_native::Decimal<2>` (the same) |
 | `Enum` | `EnumRef` | `enum class` | `enum` |
 | `@native` class | `StructRef` | `struct` | `struct` |
-| `@native` class, not frozen | `StructRef`, `mutable` | `dataclass_native::Mutable<A>` | |
+| `@native` class, not frozen | `StructRef`, `mutable` | `dataclass_native::Mutable<A>` | `dataclass_native::Mutable<A>` (`Arc<RwLock<A>>`) |
 | `X \| None` | `Optional` | `std::optional<X>` | `Option<X>` |
 | `tuple[X, ...]` | `Sequence` | `std::vector<X>` | `Vec<X>` |
-| `Vector[np.float64]`, `Matrix[np.float64]` etc. | `Array(element, dimensions)` | `dataclass_native::Array<double>`, `Array<double, 2>` etc. | `Arc<[f64]>` and a shape etc. |
+| `Vector[np.float64]`, `Matrix[np.float64]` etc. | `Array(element, dimensions)` | `dataclass_native::Array<double>`, `Array<double, 2>` etc. | `dataclass_native::Array<f64>`, `Array<f64, 2>` etc. |
 | `tuple[A, B]` | `Tuple` | `std::tuple<A, B>` | `(A, B)` |
-| `frozenset[K]` | `Set` | `std::set<K>` | `BTreeSet<K>` |
+| `frozenset[K]` | `Set` | `std::set<K>` | `BTreeSet<K>`: of `dataclass_native::Ordered<f64>`, if of floats |
 | `Mapping[K, V]` | `Map` | `std::map<K, V>` | `BTreeMap<K, V>` |
-| `A \| B`, `DiscriminatedUnion[A, B]` | `Union` | `std::variant<A, B>`, `dataclass_native::DiscriminatedUnion<A, B>` | `enum` |
-| `Shared[A]` | `Shared` | `dataclass_native::Shared<A>` | `Arc<A>` |
-| (recursion) | `Indirect` | `dataclass_native::Indirect<A>` | `Box<A>` |
+| `A \| B`, `DiscriminatedUnion[A, B]` | `Union` | `std::variant<A, B>`, `dataclass_native::DiscriminatedUnion<A, B>` | an `enum` of its own, named for its class and field |
+| `Shared[A]` | `Shared` | `dataclass_native::Shared<A>` | `dataclass_native::Shared<A>` (`Arc<A>`) |
+| (recursion) | `Indirect` | `dataclass_native::Indirect<A>` | `dataclass_native::Indirect<A>` (`Box<A>`) |
 
 - `list`, `dict` and `set` are rejected, with a suggested immutable alternative.
 - Set elements and Mapping keys must be scalars or enums.
@@ -206,6 +206,26 @@ For each enum, its members' names. The drivers are written against that, and oth
 **Rust.** serde, with `rmp_serde::to_vec_named` (structs as maps). Unions need a custom serialiser for the
 `{"t", "v"}` layout. Arrow is via arrow-rs; the result must be checked against the C++ output.
 
+## Rust
+
+`dataclass-native generate rust` writes a file for each schema module, in directories as its packages are, each of
+which has a `mod.rs` naming what is in it: so `mod pkg;` in a crate whose `src` they are written to is all of a
+package. A type of another module is named by way of what both are within, as `super::common::Money`, so the
+modules may be anywhere in a crate.
+
+- The generated code uses the crate `dataclass_native`, which is in the Python package and depends on nothing:
+  `dataclass-native rust-dir` prints its directory, to depend on by path.
+- Names are Python's: a struct's, its fields', an enum's and its members', so `Currency::USD`. One which is a
+  keyword of Rust has `_` after it.
+- A struct has the defaults of its class, as its `Default`: a field which has none has that of its type, as in C++.
+- A union is an enum of its own, as Rust has no type which is one of several: named for the class and field it is
+  of, so `Kinds.number` is `KindsNumber`, with a member for each of the union's, named for its type.
+- Dates and times are the numbers they are written as, as in C++: `Date` is days since 1970-01-01, and the rest
+  microseconds. So the crate needs no other, and what is read is what was written.
+- A float is not ordered in Rust, as a NaN is not: one which is the element of a frozenset, or the key of a
+  Mapping, is an `Ordered<f64>`, in which a NaN is after all else.
+- A struct is compared by value, but has no `Eq` nor `Hash`, as it may hold a float.
+
 ## Python runtime
 
 ### Extensions
@@ -221,6 +241,11 @@ extension module `pkg._mod_native`, which binds the module's types with nanobind
 - An extension imports those of the modules whose types it uses.
 - `__schema__` gives, by name, a hash of each type's schema: its tag, and its fields and their types, or its
   members and their values. Not defaults, as Python sets every field of the objects it makes.
+- `__fields__` gives, by the name of each struct and of each of its fields, a descriptor of the field, and
+  `__maker__` what gives a class its `__new__`: see Binding. Neither need be there, as they are not in an
+  extension built before there were any: the Python runtime then does itself what they would.
+
+This is all that the Python runtime asks of an extension, whatever it is written in.
 
 ### Building
 
@@ -349,7 +374,11 @@ what an object is made from, before the native class checks it.
 4. **Done:** the Arrow layout, its Python implementation with pyarrow, which also writes Parquet, and Arrow in
    C++. Parquet from C++ alone needs an Arrow library, which is not a dependency: the parquet example links
    Arrow C++.
-5. Rust: structs with serde, PyO3 bindings, Arrow.
+5. Rust, for what is written in it to use the classes which Python has: analytics, say. **Done:** structs, enums
+   and their defaults, generated as modules which cargo compiles, with a crate of the types they use which
+   depends on nothing. To come: msgpack, JSON and Arrow, so that Python gives Rust its objects and takes them
+   back; functions written in Rust, called as those of C++ are; and whether Python's objects are stored in the
+   Rust structs, as they are in those of C++.
 6. **Done:** classes which are not frozen, whose fields may be set, held by reference, and whose arrays may be
    written to. To come: lists.
 7. JSON. The aim is that pydantic's `TypeAdapter` reads what this writes, and this reads what it writes: not that

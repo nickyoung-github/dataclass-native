@@ -55,6 +55,8 @@ dataclass_native = [
     "include/dataclass_native/*.hpp",
     "backends/templates/*.j2",
     "cmake/*.cmake",
+    "rust/Cargo.toml",
+    "rust/src/*.rs",
 ]
 
 [dependency-groups]
