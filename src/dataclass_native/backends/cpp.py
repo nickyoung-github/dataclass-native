@@ -319,6 +319,7 @@ class _ModuleGenerator:
                 | s.Date()
                 | s.Time()
                 | s.DateTime()
+                | s.NaiveDateTime()
                 | s.TimeDelta()
                 | s.Uuid()
             ):
@@ -384,6 +385,11 @@ class _ModuleGenerator:
                 return f"{self.type(t)}{{std::chrono::microseconds{{{micros}}}}}"
             case s.DateTime():
                 micros = (v - _EPOCH) // dt.timedelta(microseconds=1)
+                return f"{self.type(t)}{{std::chrono::microseconds{{{micros}}}}}"
+            case s.NaiveDateTime():
+                micros = (v - _EPOCH.replace(tzinfo=None)) // dt.timedelta(
+                    microseconds=1
+                )
                 return f"{self.type(t)}{{std::chrono::microseconds{{{micros}}}}}"
             case s.TimeDelta():
                 return f"{self.type(t)}{{{v // dt.timedelta(microseconds=1)}}}"

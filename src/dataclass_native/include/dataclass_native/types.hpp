@@ -24,6 +24,9 @@ namespace dataclass_native
     // A timezone-aware datetime.datetime: an instant, as microseconds since the epoch, UTC
     using DateTime = std::chrono::sys_time<std::chrono::microseconds>;
 
+    // A datetime.datetime with no timezone: a date and a time of day, as microseconds since 1970-01-01T00:00
+    using NaiveDateTime = std::chrono::local_time<std::chrono::microseconds>;
+
     // datetime.timedelta
     using TimeDelta = std::chrono::microseconds;
 

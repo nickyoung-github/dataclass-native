@@ -775,6 +775,29 @@ namespace dataclass_native::msgpack
             }
         };
 
+        // As microseconds since 1970-01-01T00:00, wherever it is
+        template <>
+        struct Codec<NaiveDateTime>
+        {
+            static constexpr Kind kind = Kind::Int;
+            static constexpr bool shares = false;
+
+            static constexpr std::string_view tag()
+            {
+                return "naivedatetime";
+            }
+
+            static void write(Writer& writer, NaiveDateTime value)
+            {
+                writer.integer(value.time_since_epoch().count());
+            }
+
+            static NaiveDateTime read(Reader& reader)
+            {
+                return NaiveDateTime{std::chrono::microseconds{reader.integer<std::int64_t>()}};
+            }
+        };
+
         // As msgpack's timestamp, in the shortest of its three forms which holds it
         template <>
         struct Codec<DateTime>

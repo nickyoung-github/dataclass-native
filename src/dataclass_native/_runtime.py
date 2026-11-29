@@ -43,6 +43,7 @@ _SCALARS: dict[type, type] = {
     s.Date: dt.date,
     s.Time: dt.time,
     s.DateTime: dt.datetime,
+    s.NaiveDateTime: dt.datetime,
     s.TimeDelta: dt.timedelta,
     s.Uuid: uuid.UUID,
 }

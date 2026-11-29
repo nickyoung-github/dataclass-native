@@ -617,6 +617,18 @@ namespace dataclass_native::arrow
             }
         };
 
+        // A timestamp of no timezone
+        template <>
+        struct Column<NaiveDateTime> : Temporal<NaiveDateTime, std::int64_t>
+        {
+            static constexpr const char* format = "tsu:";
+
+            void append(NaiveDateTime value, Writer&)
+            {
+                put(value.time_since_epoch().count());
+            }
+        };
+
         template <>
         struct Column<TimeDelta> : Temporal<TimeDelta, std::int64_t>
         {
@@ -1407,6 +1419,17 @@ namespace dataclass_native::arrow
             DateTime get(std::int64_t index, Reader&) const
             {
                 return DateTime{std::chrono::microseconds{number(index)}};
+            }
+        };
+
+        template <>
+        struct View<NaiveDateTime> : TemporalView<NaiveDateTime, std::int64_t>
+        {
+            using TemporalView::TemporalView;
+
+            NaiveDateTime get(std::int64_t index, Reader&) const
+            {
+                return NaiveDateTime{std::chrono::microseconds{number(index)}};
             }
         };
 

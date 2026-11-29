@@ -67,6 +67,11 @@ class DateTime:
 
 
 @dataclass(frozen=True)
+class NaiveDateTime:
+    """A datetime with no timezone: a date and a time of day, stored as microseconds since 1970-01-01T00:00"""
+
+
+@dataclass(frozen=True)
 class TimeDelta:
     pass
 
@@ -167,7 +172,17 @@ class Indirect:
 
 
 type Scalar = (
-    Bool | Int | Float | Str | Bytes | Date | Time | DateTime | TimeDelta | Uuid
+    Bool
+    | Int
+    | Float
+    | Str
+    | Bytes
+    | Date
+    | Time
+    | DateTime
+    | NaiveDateTime
+    | TimeDelta
+    | Uuid
 )
 type Type = (
     Scalar
@@ -184,7 +199,19 @@ type Type = (
     | Indirect
 )
 
-SCALARS = (Bool, Int, Float, Str, Bytes, Date, Time, DateTime, TimeDelta, Uuid)
+SCALARS = (
+    Bool,
+    Int,
+    Float,
+    Str,
+    Bytes,
+    Date,
+    Time,
+    DateTime,
+    NaiveDateTime,
+    TimeDelta,
+    Uuid,
+)
 
 
 class _NoDefault:
@@ -301,7 +328,7 @@ def wire_kind(t: Type) -> tuple[str, ...]:
     match t:
         case Bool():
             return ("bool",)
-        case Int() | Date() | Time() | TimeDelta():
+        case Int() | Date() | Time() | NaiveDateTime() | TimeDelta():
             return ("int",)
         case Float():
             return ("float",)
@@ -344,6 +371,8 @@ def conforms(t: Type, value: Any, schema: "Schema | None" = None) -> bool:
             return type(value) is dt.time and value.tzinfo is None
         case DateTime():
             return type(value) is dt.datetime and value.utcoffset() is not None
+        case NaiveDateTime():
+            return type(value) is dt.datetime and value.tzinfo is None
         case TimeDelta():
             return type(value) is dt.timedelta
         case Uuid():

@@ -714,6 +714,19 @@ int main()
     const auto identified_packed = dataclass_native::msgpack::to_msgpack(identified);
     assert(dataclass_native::msgpack::from_msgpack<scalars::Identified>(identified_packed) == identified);
 
+    // Datetimes with no timezone
+    const dataclass_native::NaiveDateTime early{std::chrono::microseconds{-1}};
+    scalars::Scheduled scheduled{.at = early};
+    scheduled.times = {early, dataclass_native::NaiveDateTime{}};
+    scheduled.by_time = {{early, "early"}};
+    scheduled.either = early;
+    scheduled.tagged = early;
+    assert(scheduled.start.time_since_epoch().count() == 1767323045000006);
+    const auto read_scheduled = round_trip<scalars::Scheduled>({scheduled, scalars::Scheduled{}}, 0);
+    assert(std::get<dataclass_native::NaiveDateTime>(*read_scheduled[0].either) == early);
+    const auto scheduled_packed = dataclass_native::msgpack::to_msgpack(scheduled);
+    assert(dataclass_native::msgpack::from_msgpack<scalars::Scheduled>(scheduled_packed) == scheduled);
+
     std::cout << "ok" << std::endl;
     return 0;
 }

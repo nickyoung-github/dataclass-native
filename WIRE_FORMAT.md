@@ -22,6 +22,7 @@ the members of a union apart and to skip a field it does not know.
 | `datetime.timedelta` | an integer: microseconds |
 | `uuid.UUID` | binary: its 16 bytes |
 | `datetime.datetime` | msgpack's timestamp, extension type -1 |
+| `NaiveDatetime` | an integer: microseconds since 1970-01-01T00:00, wherever it is |
 | an enum | a string: the member's name |
 | `X \| None` | `nil`, or `X` |
 | `tuple[X, ...]` | an array |
@@ -53,7 +54,7 @@ Details:
   `float` member only if not.
 - **A discriminated union's tags** are: for a class, its tag (by default `module.QualName`, or that given to
   `@native(tag=...)`); for an enum, `module.QualName`; and for the rest `bool`, `int`, `int8` ... `uint64`,
-  `float`, `float32`, `str`, `bytes`, `date`, `time`, `datetime`, `timedelta` and `uuid`.
+  `float`, `float32`, `str`, `bytes`, `date`, `time`, `datetime`, `naivedatetime`, `timedelta` and `uuid`.
 
 For example, `Money(1.5, Currency.EUR)` is the 30 bytes:
 

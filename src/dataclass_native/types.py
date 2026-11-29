@@ -4,10 +4,12 @@ Annotations for schema fields, beyond the builtin types:
 - Sized numbers, e.g. Int32 or Float32 (int and float are 64-bit)
 - Shared[T]: the field shares its value, rather than holding its own copy, and is serialised by reference
 - DiscriminatedUnion[A, B, ...]: a union serialised with a tag naming the member type
+- NaiveDatetime: a datetime with no timezone
 
 None of these depend on the rest of dataclass_native: to type checkers, they are the types they annotate.
 """
 
+import datetime as dt
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Annotated, TypeVar, Union
 
@@ -49,8 +51,22 @@ class DiscriminatedMarker:
         return "Discriminated"
 
 
+class NaiveMarker:
+    """Annotated metadata marking a datetime as having no timezone"""
+
+    def __repr__(self) -> str:
+        return "Naive"
+
+
 SHARED = SharedMarker()
 DISCRIMINATED = DiscriminatedMarker()
+NAIVE = NaiveMarker()
+
+NaiveDatetime = Annotated[dt.datetime, NAIVE]
+"""
+A datetime with no timezone: a date and a time of day, wherever it is, not an instant. A plain datetime must have a
+timezone. pydantic's NaiveDatetime means the same.
+"""
 
 T = TypeVar("T")
 

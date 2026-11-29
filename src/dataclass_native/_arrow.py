@@ -402,6 +402,8 @@ def _type(t: s.Type, pa: Any, within: tuple[type, ...]) -> Any:
             return pa.time64("us")
         case s.DateTime():
             return pa.timestamp("us", tz="UTC")
+        case s.NaiveDateTime():
+            return pa.timestamp("us")
         case s.TimeDelta():
             return pa.duration("us")
         case s.Uuid():
@@ -495,6 +497,7 @@ def _plain(t: s.Type) -> _Plain:
             | s.Date()
             | s.Time()
             | s.DateTime()
+            | s.NaiveDateTime()
             | s.TimeDelta()
         ):
 
@@ -681,6 +684,15 @@ def _object(t: s.Type) -> _Object:
                 return plain
 
             return identifier
+
+        case s.NaiveDateTime():
+
+            def local(plain: Any, reader: _Reader) -> dt.datetime:
+                if type(plain) is not dt.datetime or plain.tzinfo is not None:
+                    raise _Invalid
+                return plain
+
+            return local
 
         case s.DateTime():
 

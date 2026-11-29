@@ -27,6 +27,8 @@ TIMESTAMP = -1
 
 _EPOCH = dt.datetime(1970, 1, 1, tzinfo=dt.UTC)
 _EPOCH_DAY = dt.date(1970, 1, 1).toordinal()
+# Of a datetime with no timezone
+_LOCAL_EPOCH = dt.datetime(1970, 1, 1)
 _MICROSECOND = dt.timedelta(microseconds=1)
 _SECOND = dt.timedelta(seconds=1)
 _DAY_MICROSECONDS = 86_400_000_000
@@ -451,6 +453,15 @@ def _encoder(t: s.Type) -> _Encode:
 
             return time
 
+        case s.NaiveDateTime():
+
+            def local(value: Any, out: bytearray, writer: _Writer):
+                if type(value) is not dt.datetime or value.tzinfo is not None:
+                    raise _Invalid
+                m.pack_int(out, (value - _LOCAL_EPOCH) // _MICROSECOND)
+
+            return local
+
         case s.DateTime():
 
             def instant(value: Any, out: bytearray, writer: _Writer):
@@ -659,6 +670,12 @@ def _decoder(t: s.Type) -> _Decode:
                 return (dt.datetime.min + wire * _MICROSECOND).time()
 
             return time
+
+        case s.NaiveDateTime():
+            # Which raises OverflowError if beyond the years a datetime may be of
+            return _of(
+                int, lambda microseconds: _LOCAL_EPOCH + microseconds * _MICROSECOND
+            )
 
         case s.DateTime():
 

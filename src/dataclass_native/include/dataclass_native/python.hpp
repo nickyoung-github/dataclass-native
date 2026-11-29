@@ -47,6 +47,32 @@ namespace dataclass_native::python
         return Py_TYPE(o) == type;
     }
 
+    // The date and time of day of a datetime, whatever its timezone: as microseconds since 1970-01-01T00:00
+    inline std::chrono::microseconds date_and_time(PyObject* o)
+    {
+        const std::chrono::sys_days day = std::chrono::year{PyDateTime_GET_YEAR(o)} /
+                                          std::chrono::month{static_cast<unsigned>(PyDateTime_GET_MONTH(o))} /
+                                          std::chrono::day{static_cast<unsigned>(PyDateTime_GET_DAY(o))};
+        return day.time_since_epoch() + std::chrono::hours{PyDateTime_DATE_GET_HOUR(o)} +
+               std::chrono::minutes{PyDateTime_DATE_GET_MINUTE(o)} +
+               std::chrono::seconds{PyDateTime_DATE_GET_SECOND(o)} +
+               std::chrono::microseconds{PyDateTime_DATE_GET_MICROSECOND(o)};
+    }
+
+    // The datetime of that date and time of day, in a timezone or None
+    inline PyObject* datetime(std::chrono::microseconds since_epoch, PyObject* tzinfo)
+    {
+        auto* api = datetime_api();
+        const auto day = std::chrono::floor<std::chrono::days>(since_epoch);
+        const std::chrono::year_month_day ymd{std::chrono::sys_days{day}};
+        const std::chrono::hh_mm_ss time{since_epoch - day};
+        return api->DateTime_FromDateAndTime(
+            static_cast<int>(ymd.year()), static_cast<int>(static_cast<unsigned>(ymd.month())),
+            static_cast<int>(static_cast<unsigned>(ymd.day())), static_cast<int>(time.hours().count()),
+            static_cast<int>(time.minutes().count()), static_cast<int>(time.seconds().count()),
+            static_cast<int>(time.subseconds().count()), tzinfo, api->DateTimeType);
+    }
+
     // The microseconds of a timedelta, if they fit
     inline bool microseconds(PyObject* delta, std::chrono::microseconds& value)
     {
@@ -320,27 +346,36 @@ struct type_caster<dataclass_native::DateTime>
             }
         }
 
-        const std::chrono::sys_days day = std::chrono::year{PyDateTime_GET_YEAR(o)} /
-                                          std::chrono::month{static_cast<unsigned>(PyDateTime_GET_MONTH(o))} /
-                                          std::chrono::day{static_cast<unsigned>(PyDateTime_GET_DAY(o))};
-        value = day + std::chrono::hours{PyDateTime_DATE_GET_HOUR(o)} +
-                std::chrono::minutes{PyDateTime_DATE_GET_MINUTE(o)} +
-                std::chrono::seconds{PyDateTime_DATE_GET_SECOND(o)} +
-                std::chrono::microseconds{PyDateTime_DATE_GET_MICROSECOND(o)} - offset;
+        value = Value{dataclass_native::python::date_and_time(o) - offset};
         return true;
     }
 
     static handle from_cpp(const Value& value, rv_policy, cleanup_list*) noexcept
     {
-        auto* api = dataclass_native::python::datetime_api();
-        const auto day = std::chrono::floor<std::chrono::days>(value);
-        const std::chrono::year_month_day ymd{day};
-        const std::chrono::hh_mm_ss time{value - day};
-        return api->DateTime_FromDateAndTime(
-            static_cast<int>(ymd.year()), static_cast<int>(static_cast<unsigned>(ymd.month())),
-            static_cast<int>(static_cast<unsigned>(ymd.day())), static_cast<int>(time.hours().count()),
-            static_cast<int>(time.minutes().count()), static_cast<int>(time.seconds().count()),
-            static_cast<int>(time.subseconds().count()), api->TimeZone_UTC, api->DateTimeType);
+        return dataclass_native::python::datetime(value.time_since_epoch(),
+                                                  dataclass_native::python::datetime_api()->TimeZone_UTC);
+    }
+};
+
+// A datetime with no timezone
+template <>
+struct type_caster<dataclass_native::NaiveDateTime>
+{
+    NB_TYPE_CASTER(dataclass_native::NaiveDateTime, const_name("datetime.datetime"))
+
+    bool from_python(handle src, uint32_t, cleanup_list*) noexcept
+    {
+        PyObject* o = src.ptr();
+        if (!dataclass_native::python::is_exactly(o, dataclass_native::python::datetime_api()->DateTimeType) ||
+            PyDateTime_DATE_GET_TZINFO(o) != Py_None)
+            return false;
+        value = Value{dataclass_native::python::date_and_time(o)};
+        return true;
+    }
+
+    static handle from_cpp(const Value& value, rv_policy, cleanup_list*) noexcept
+    {
+        return dataclass_native::python::datetime(value.time_since_epoch(), Py_None);
     }
 };
 

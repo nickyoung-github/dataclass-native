@@ -19,6 +19,7 @@ it is to read.
 | `datetime.date` | `date32` |
 | `datetime.time` | `time64[us]` |
 | `datetime.datetime` | `timestamp[us, UTC]` |
+| `NaiveDatetime` | `timestamp[us]`, of no timezone |
 | `datetime.timedelta` | `duration[us]` |
 | `uuid.UUID` | `arrow.uuid`, which is stored as `fixed_size_binary[16]` |
 | an enum | `dictionary<int32, string>`: the member's name |
@@ -54,7 +55,7 @@ Arrow has a union type, but Parquet has not, and few tools read Arrow's. A struc
 
 A member's field is named by its tag, as in a discriminated union when written as msgpack: for a class its tag,
 for an enum `module.QualName`, and for the rest `bool`, `int`, `int8` ... `uint64`, `float`, `float32`, `str`,
-`bytes`, `date`, `time`, `datetime`, `timedelta` and `uuid`. A member which has no tag, as it is not allowed in a
+`bytes`, `date`, `time`, `datetime`, `naivedatetime`, `timedelta` and `uuid`. A member which has no tag, as it is not allowed in a
 discriminated union, is named `array` if it is a tuple or a frozenset, `map` if a `Mapping`, and `bytes` if a
 `tuple[UInt8, ...]`, which is held as `bytes` is.
 

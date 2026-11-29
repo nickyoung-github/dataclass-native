@@ -20,7 +20,13 @@ from typing import Annotated, Any, get_args, get_origin, get_type_hints
 from . import schema as s
 from ._native import _registry, is_native, native_info
 from .schema import SchemaError
-from .types import DiscriminatedMarker, FloatSpec, IntSpec, SharedMarker
+from .types import (
+    DiscriminatedMarker,
+    FloatSpec,
+    IntSpec,
+    NaiveMarker,
+    SharedMarker,
+)
 
 _SCALARS: dict[type, s.Type] = {
     bool: s.Bool(),
@@ -234,6 +240,10 @@ class _Builder:
                             f"{where}: {m} applies only to float, with 32 or 64 bits"
                         )
                     resolved = s.Float(m.bits)
+                elif isinstance(m, NaiveMarker):
+                    if not isinstance(resolved, s.DateTime):
+                        raise SchemaError(f"{where}: {m} applies only to datetime")
+                    resolved = s.NaiveDateTime()
 
             return resolved
 
@@ -310,6 +320,12 @@ class _Builder:
 
         if tp in _SCALARS:
             return _SCALARS[tp]
+        if pydantic := sys.modules.get("pydantic"):
+            # Which say whether a datetime has a timezone, as ours do
+            if tp is pydantic.NaiveDatetime:
+                return s.NaiveDateTime()
+            if tp is pydantic.AwareDatetime:
+                return s.DateTime()
 
         if issubclass(tp, Enum):
             if issubclass(tp, Flag):
@@ -526,6 +542,7 @@ def _tag(t: s.Type) -> str | None:
             | s.Date()
             | s.Time()
             | s.DateTime()
+            | s.NaiveDateTime()
             | s.TimeDelta()
             | s.Uuid()
         ):
