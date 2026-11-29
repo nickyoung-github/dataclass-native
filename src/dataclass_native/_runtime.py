@@ -64,6 +64,10 @@ class _Binding:
         self.native = native
         self.fields: dict[str, tuple[_Converter, _Converter]] = {}
         """By name, the converters to and from the native value"""
+        self.descriptors: dict[str, Any] = {}
+        """By name, the extension's own descriptor of the field, if it has them: and what it is told of the field"""
+        self.maker: Any = None
+        """What gives the extension's own __new__ for the class, if it has one"""
 
 
 _lock = RLock()
@@ -204,8 +208,32 @@ def _binding(cls: type) -> _Binding:
     assert isinstance(struct, s.Struct)
     binding = _bindings[cls] = _Binding(cls, _native_type(struct))
     _pending.append(binding)
+    # Not those of an extension built before it had them
+    extension = _extension(struct.module)
+    descriptors = getattr(extension, "__fields__", {}).get(struct.name, {})
+    binding.maker = getattr(extension, "__maker__", None)
     for f in struct.fields:
         binding.fields[f.name] = _to_native(f.type), _from_native(f.type)
+        if f.name in descriptors:
+            inner = f.type.inner if isinstance(f.type, s.Optional) else f.type
+            # What it is told, to read and set without Python: the members of an enum, the class of a struct which
+            # is held by value or is the element of a tuple, and whether what a container holds is as Python has it
+            members = tuple(inner.cls) if isinstance(inner, s.EnumRef) else None
+            held = inner.element if isinstance(inner, s.Sequence) else inner
+            wraps = None if _by_reference(held) else _struct_class(held)
+            parts: tuple[s.Type, ...] = ()
+            match inner:
+                case s.Sequence(element) | s.Set(element):
+                    parts = (element,)
+                case s.Map(key, value):
+                    parts = (key, value)
+                case _:
+                    pass
+            direct = bool(parts) and all(
+                _to_native(part) is None and _from_native(part) is None
+                for part in parts
+            )
+            binding.descriptors[f.name] = descriptors[f.name], members, wraps, direct
     return binding
 
 
@@ -589,7 +617,15 @@ def _install(binding: _Binding):
     for f in fields(cls):
         # The attribute the dataclass has is its default, if any
         default = getattr(cls, f.name, MISSING)
-        setattr(cls, f.name, _Field(f.name, default, *binding.fields[f.name]))
+        field: Any = _Field(f.name, default, *binding.fields[f.name])
+        if f.name in binding.descriptors:
+            # Which does as it does, without Python: and reads an enum's member itself, if told them
+            descriptor, *told = binding.descriptors[f.name]
+            field = descriptor.bound(field, MISSING, *told)
+        setattr(cls, f.name, field)
+    if binding.maker is not None:
+        # In place of that of @native, which it calls for a subclass
+        cls.__new__ = staticmethod(binding.maker(cls, binding.native, cls.__new__))  # pyright: ignore[reportAttributeAccessIssue]
     # Else copying and pickling would copy the handle
     cls.__reduce__ = _reduce  # pyright: ignore[reportAttributeAccessIssue]
     cls.__setstate__ = _setstate  # pyright: ignore[reportAttributeAccessIssue]

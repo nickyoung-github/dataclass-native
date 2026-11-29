@@ -592,3 +592,739 @@ struct type_caster<dataclass_native::Indirect<T>>
 
 NAMESPACE_END(detail)
 NAMESPACE_END(NB_NAMESPACE)
+
+// The descriptor which a field of a bound class is: it gets and sets the member of the object's native object, as
+// the Python of dataclass_native._runtime._Field does, which it calls where the object has none. What it can, it
+// reads from the struct itself and sets in it: the rest it leaves to nanobind, and to Python's converters.
+namespace dataclass_native::python
+{
+    struct FieldObject;
+
+    // Reads a member of a native object, as what Python is to have: or null, with an error
+    using Getter = PyObject* (*)(PyObject* handle, const FieldObject& field);
+    // Sets a member, and gives whether it did: it does not what it cannot itself convert, which is left to say why
+    using Setter = bool (*)(PyObject* handle, PyObject* value, const FieldObject& field);
+
+    struct FieldObject
+    {
+        PyObject_HEAD
+        // Of the field
+        PyObject* name;
+        // The Python descriptor of the field, and what it has: any of which may be null
+        PyObject* fallback;
+        PyObject* fallback_get;
+        PyObject* fallback_set;
+        PyObject* fallback_default;
+        PyObject* to_native;
+        PyObject* from_native;
+        // The members of the enum the field is of, in the order of its Reflect: or null
+        PyObject* members;
+        // The class of the struct which the field is by value, or is a tuple of: or null
+        PyObject* wraps;
+        // The native class, and what reads and sets its member: either of which is null, if nanobind is to
+        PyTypeObject* native;
+        Getter get;
+        Setter set;
+        // What the member is, of what is read or set without nanobind: else "other"
+        const char* kind;
+    };
+
+    inline PyObject* handle_key()
+    {
+        static PyObject* key = PyUnicode_InternFromString("__native__");
+        return key;
+    }
+
+    // The native object of a Python one: borrowed, or null with no error if it has none
+    inline PyObject* handle_of(PyObject* obj)
+    {
+        PyObject* attributes = PyObject_GenericGetDict(obj, nullptr);
+        if (!attributes)
+        {
+            PyErr_Clear();
+            return nullptr;
+        }
+        // Which the object holds, so it outlives this
+        PyObject* handle = PyDict_GetItemWithError(attributes, handle_key());
+        Py_DECREF(attributes);
+        if (!handle)
+            PyErr_Clear();
+        return handle;
+    }
+
+    // An object of a bound class, which holds a native object: as dataclass_native._runtime.wrap makes
+    inline PyObject* wrap(PyObject* cls, PyObject* handle)
+    {
+        auto* type = reinterpret_cast<PyTypeObject*>(cls);
+        PyObject* obj = type->tp_alloc(type, 0);
+        PyObject* attributes = obj ? PyObject_GenericGetDict(obj, nullptr) : nullptr;
+        const bool held = attributes && PyDict_SetItem(attributes, handle_key(), handle) == 0;
+        Py_XDECREF(attributes);
+        if (!held)
+            Py_CLEAR(obj);
+        return obj;
+    }
+
+    inline PyObject* field_get(PyObject* self, PyObject* obj, PyObject* type)
+    {
+        auto* field = reinterpret_cast<FieldObject*>(self);
+        if (!obj)
+        {
+            // As the dataclass's own attribute: its default, if any
+            if (!field->fallback_default)
+            {
+                PyErr_SetObject(PyExc_AttributeError, field->name);
+                return nullptr;
+            }
+            return Py_NewRef(field->fallback_default);
+        }
+
+        PyObject* handle = handle_of(obj);
+        if (!handle)
+            // Made by pydantic, or of a subclass which is not bound: as the Python has it
+            return PyObject_CallFunctionObjArgs(field->fallback_get, obj, type ? type : Py_None, nullptr);
+
+        PyObject* value = field->get && Py_TYPE(handle) == field->native ? field->get(handle, *field)
+                                                                         : PyObject_GetAttr(handle, field->name);
+        if (!value || !field->from_native)
+            return value;
+        PyObject* converted = PyObject_Vectorcall(field->from_native, &value, 1, nullptr);
+        Py_DECREF(value);
+        return converted;
+    }
+
+    inline int field_set(PyObject* self, PyObject* obj, PyObject* value)
+    {
+        auto* field = reinterpret_cast<FieldObject*>(self);
+        if (!value)
+        {
+            PyErr_SetString(PyExc_AttributeError, "__delete__");
+            return -1;
+        }
+
+        PyObject* handle = handle_of(obj);
+        if (!handle)
+        {
+            PyObject* set = PyObject_CallFunctionObjArgs(field->fallback_set, obj, value, nullptr);
+            Py_XDECREF(set);
+            return set ? 0 : -1;
+        }
+
+        if (field->set && Py_TYPE(handle) == field->native && field->set(handle, value, *field))
+            return 0;
+        PyObject* converted =
+            field->to_native ? PyObject_Vectorcall(field->to_native, &value, 1, nullptr) : Py_NewRef(value);
+        const int result = converted ? PyObject_SetAttr(handle, field->name, converted) : -1;
+        Py_XDECREF(converted);
+        if (result < 0 && (PyErr_ExceptionMatches(PyExc_TypeError) || PyErr_ExceptionMatches(PyExc_ValueError)))
+        {
+            // A ValueError from bytes(), of ints which are not bytes
+            PyErr_Clear();
+            PyObject* qualname = PyType_GetQualName(Py_TYPE(obj));
+            if (qualname)
+                PyErr_Format(PyExc_TypeError, "%U.%U cannot be %R", qualname, field->name, value);
+            Py_XDECREF(qualname);
+        }
+        return result;
+    }
+
+    inline int field_traverse(PyObject* self, visitproc visit, void* arg)
+    {
+        auto* field = reinterpret_cast<FieldObject*>(self);
+        Py_VISIT(field->fallback);
+        Py_VISIT(field->fallback_get);
+        Py_VISIT(field->fallback_set);
+        Py_VISIT(field->fallback_default);
+        Py_VISIT(field->to_native);
+        Py_VISIT(field->from_native);
+        Py_VISIT(field->members);
+        Py_VISIT(field->wraps);
+        Py_VISIT(Py_TYPE(self));
+        return 0;
+    }
+
+    inline int field_clear(PyObject* self)
+    {
+        auto* field = reinterpret_cast<FieldObject*>(self);
+        Py_CLEAR(field->fallback);
+        Py_CLEAR(field->fallback_get);
+        Py_CLEAR(field->fallback_set);
+        Py_CLEAR(field->fallback_default);
+        Py_CLEAR(field->to_native);
+        Py_CLEAR(field->from_native);
+        Py_CLEAR(field->members);
+        Py_CLEAR(field->wraps);
+        return 0;
+    }
+
+    inline void field_dealloc(PyObject* self)
+    {
+        PyTypeObject* type = Py_TYPE(self);
+        PyObject_GC_UnTrack(self);
+        field_clear(self);
+        Py_CLEAR(reinterpret_cast<FieldObject*>(self)->name);
+        Py_XDECREF(reinterpret_cast<FieldObject*>(self)->native);
+        type->tp_free(self);
+        Py_DECREF(type);
+    }
+
+    inline PyObject* field_bound(PyObject* self, PyObject* arguments);
+
+    inline PyTypeObject* field_type()
+    {
+        static PyTypeObject* type = []
+        {
+            static PyMethodDef methods[] = {
+                {"bound", field_bound, METH_VARARGS,
+                 "bound(field, missing, members, wraps, direct): this, for the Python descriptor of a class's field. "
+                 "With the members of the enum the field is of, the class of the struct it is or is a tuple of, and "
+                 "whether the elements of the container it is are read and set as they are: if it is each"},
+                {nullptr, nullptr, 0, nullptr},
+            };
+            static PyMemberDef members[] = {
+                {"kind", Py_T_STRING, offsetof(FieldObject, kind), Py_READONLY,
+                 "What the member is, of what is read or set without nanobind: else other"},
+                {"__name__", Py_T_OBJECT_EX, offsetof(FieldObject, name), Py_READONLY, nullptr},
+                {nullptr, 0, 0, 0, nullptr},
+            };
+            static PyType_Slot slots[] = {
+                {Py_tp_descr_get, reinterpret_cast<void*>(field_get)},
+                {Py_tp_descr_set, reinterpret_cast<void*>(field_set)},
+                {Py_tp_traverse, reinterpret_cast<void*>(field_traverse)},
+                {Py_tp_clear, reinterpret_cast<void*>(field_clear)},
+                {Py_tp_dealloc, reinterpret_cast<void*>(field_dealloc)},
+                {Py_tp_methods, methods},
+                {Py_tp_members, members},
+                {0, nullptr},
+            };
+            static PyType_Spec spec{"dataclass_native.Field", sizeof(FieldObject), 0,
+                                    Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC | Py_TPFLAGS_DISALLOW_INSTANTIATION, slots};
+            return reinterpret_cast<PyTypeObject*>(PyType_FromSpec(&spec));
+        }();
+        return type;
+    }
+
+    // A descriptor of nothing but what it reads and sets: which bound() gives the rest
+    inline PyObject* field_new(PyObject* name, PyTypeObject* native, Getter get, Setter set, const char* kind)
+    {
+        PyTypeObject* type = field_type();
+        auto* field = type ? PyObject_GC_New(FieldObject, type) : nullptr;
+        if (!field)
+            return nullptr;
+        field->name = Py_NewRef(name);
+        field->fallback = field->fallback_get = field->fallback_set = field->fallback_default = nullptr;
+        field->to_native = field->from_native = field->members = field->wraps = nullptr;
+        field->native = reinterpret_cast<PyTypeObject*>(Py_NewRef(reinterpret_cast<PyObject*>(native)));
+        field->get = get;
+        field->set = set;
+        field->kind = kind;
+        PyObject_GC_Track(reinterpret_cast<PyObject*>(field));
+        return reinterpret_cast<PyObject*>(field);
+    }
+
+    // An attribute, held: or null if it is None
+    inline bool field_attribute(PyObject* from, const char* name, PyObject*& held)
+    {
+        PyObject* value = PyObject_GetAttrString(from, name);
+        if (!value)
+            return false;
+        if (value == Py_None)
+            Py_CLEAR(value);
+        held = value;
+        return true;
+    }
+
+    inline PyObject* field_bound(PyObject* self, PyObject* arguments)
+    {
+        auto* prototype = reinterpret_cast<FieldObject*>(self);
+        PyObject* fallback = nullptr;
+        PyObject* missing = nullptr;
+        PyObject* members = nullptr;
+        PyObject* wraps = nullptr;
+        int direct = 0;
+        if (!PyArg_ParseTuple(arguments, "OOOOp", &fallback, &missing, &members, &wraps, &direct))
+            return nullptr;
+        if ((members != Py_None && !PyTuple_Check(members)) || (wraps != Py_None && !PyType_Check(wraps)))
+        {
+            PyErr_SetString(PyExc_TypeError, "members must be a tuple, and wraps a class: or None");
+            return nullptr;
+        }
+
+        PyObject* made =
+            field_new(prototype->name, prototype->native, prototype->get, prototype->set, prototype->kind);
+        if (!made)
+            return nullptr;
+        auto* field = reinterpret_cast<FieldObject*>(made);
+        field->fallback = Py_NewRef(fallback);
+        // A default which is None is one: only what is missing is not
+        PyObject* held = PyObject_GetAttrString(fallback, "default");
+        field->fallback_default = held == missing ? (Py_XDECREF(held), nullptr) : held;
+        if (!held || !field_attribute(fallback, "__get__", field->fallback_get) ||
+            !field_attribute(fallback, "__set__", field->fallback_set) ||
+            !field_attribute(fallback, "to_native", field->to_native) ||
+            !field_attribute(fallback, "from_native", field->from_native))
+        {
+            Py_DECREF(made);
+            return nullptr;
+        }
+
+        // What reads and sets it without nanobind needs what it was not told: else nanobind does, and Python
+        // converts. What is read so is what Python is to have, so is not converted
+        const std::string_view kind = prototype->kind;
+        const bool told = kind == "enum"                         ? members != Py_None
+                          : kind == "struct" || kind == "structs" ? wraps != Py_None
+                          : kind == "tuple" || kind == "set" || kind == "map" ? direct != 0
+                                                                              : true;
+        if (!told)
+            field->get = nullptr, field->set = nullptr;
+        else if (kind == "enum")
+            field->members = Py_NewRef(members);
+        else if (kind == "struct" || kind == "structs")
+            field->wraps = Py_NewRef(wraps);
+        if (field->get && kind != "plain")
+            Py_CLEAR(field->from_native);
+        // What Python converts before it is set, it also checks: so a plain member is then set by it alone
+        if (kind == "plain" && field->to_native)
+            field->set = nullptr;
+        return made;
+    }
+
+    // Takes what nanobind itself would for a type, giving whether it did
+    template <class V>
+    bool taken(PyObject* from, V& value)
+    {
+        nanobind::detail::make_caster<V> caster;
+        if (!caster.from_python(from, static_cast<std::uint8_t>(nanobind::detail::cast_flags::convert), nullptr))
+        {
+            PyErr_Clear();
+            return false;
+        }
+        value = caster.operator nanobind::detail::cast_t<V>();
+        return true;
+    }
+
+    // What Python has of a value which is read by its caster alone
+    template <class V>
+    PyObject* given(const V& value)
+    {
+        return nanobind::detail::make_caster<V>::from_cpp(value, nanobind::rv_policy::copy, nullptr).ptr();
+    }
+
+    // Whether a member is read by its caster alone, which needs nothing of nanobind's to keep what it reads alive
+    template <class M>
+    constexpr bool plain = std::is_arithmetic_v<M>;
+    template <>
+    inline constexpr bool plain<std::string> = true;
+    template <>
+    inline constexpr bool plain<Bytes> = true;
+    template <>
+    inline constexpr bool plain<Date> = true;
+    template <>
+    inline constexpr bool plain<TimeOfDay> = true;
+    template <>
+    inline constexpr bool plain<DateTime> = true;
+    template <>
+    inline constexpr bool plain<NaiveDateTime> = true;
+    template <>
+    inline constexpr bool plain<TimeDelta> = true;
+    template <>
+    inline constexpr bool plain<Uuid> = true;
+    template <int Places>
+    constexpr bool plain<Decimal<Places>> = true;
+    template <class T, std::size_t N, bool W>
+    constexpr bool plain<Array<T, N, W>> = true;
+    template <class M>
+    constexpr bool plain<std::optional<M>> = plain<M>;
+
+    // What a member is, or may be: itself, or what it is an optional of
+    template <class M>
+    struct Held
+    {
+        using type = M;
+    };
+
+    template <class M>
+    struct Held<std::optional<M>>
+    {
+        using type = M;
+    };
+
+    // Which kind of member each is, of those read or set without nanobind
+    template <class M>
+    constexpr bool is_enum = Enum<typename Held<M>::type>;
+
+    template <class M>
+    constexpr bool is_tuple = false;
+    template <class E>
+    constexpr bool is_tuple<std::vector<E>> = plain<E>;
+
+    template <class M>
+    constexpr bool is_set = false;
+    template <class E>
+    constexpr bool is_set<std::set<E>> = plain<E>;
+
+    template <class M>
+    constexpr bool is_map = false;
+    template <class K, class V>
+    constexpr bool is_map<std::map<K, V>> = plain<K> && plain<V>;
+
+    // A struct held by value, in line or not
+    template <class M>
+    constexpr bool is_struct = Struct<M>;
+    template <class S>
+    constexpr bool is_struct<Indirect<S>> = Struct<S>;
+
+    template <class M>
+    struct StructOf
+    {
+        using type = M;
+    };
+
+    template <class S>
+    struct StructOf<Indirect<S>>
+    {
+        using type = S;
+    };
+
+    template <class M>
+    constexpr bool is_structs = false;
+    template <class S>
+    constexpr bool is_structs<std::vector<S>> = Struct<S>;
+
+    // The type of the field of a struct which is at an index of its Reflect, and that member of a native object
+    template <class T, std::size_t I>
+    using FieldType = typename arrow::detail::MemberOf<
+        std::remove_cvref_t<std::tuple_element_t<I, std::remove_const_t<decltype(Reflect<T>::fields)>>>>::type;
+
+    template <class T, std::size_t I>
+    auto& member_of(PyObject* handle)
+    {
+        return nanobind::inst_ptr<T>(handle)->*std::get<I>(Reflect<T>::fields).member;
+    }
+
+    // Reads a member which may be None with read, and sets it with set unless it is to be None
+    template <class M, class Read>
+    PyObject* read_held(const M& member, const Read& read)
+    {
+        if constexpr (requires { member.has_value(); })
+            return member ? read(*member) : Py_NewRef(Py_None);
+        else
+            return read(member);
+    }
+
+    template <class M, class Set>
+    bool set_held(M& member, PyObject* value, const Set& set)
+    {
+        if constexpr (requires { member.has_value(); })
+            if (value == Py_None)
+            {
+                member = std::nullopt;
+                return true;
+            }
+        typename Held<M>::type made;
+        if (!set(made))
+            return false;
+        member = std::move(made);
+        return true;
+    }
+
+    template <class T, std::size_t I>
+    PyObject* get_plain(PyObject* handle, const FieldObject&)
+    {
+        return given(member_of<T, I>(handle));
+    }
+
+    template <class T, std::size_t I>
+    bool set_plain(PyObject* handle, PyObject* value, const FieldObject&)
+    {
+        return taken(value, member_of<T, I>(handle));
+    }
+
+    // An enum's member, which the field has in the order of its Reflect: set from that, as one given as its value
+    // is left to Python
+    template <class T, std::size_t I>
+    PyObject* get_enum(PyObject* handle, const FieldObject& field)
+    {
+        return read_held(member_of<T, I>(handle),
+                         [&]<class E>(E value) -> PyObject*
+                         {
+                             Py_ssize_t index = 0;
+                             for (const auto& member : Reflect<E>::members)
+                             {
+                                 if (member.value == value && index < PyTuple_GET_SIZE(field.members))
+                                     return Py_NewRef(PyTuple_GET_ITEM(field.members, index));
+                                 ++index;
+                             }
+                             PyErr_Format(PyExc_ValueError, "%s has no such member",
+                                          std::string(Reflect<E>::name).c_str());
+                             return nullptr;
+                         });
+    }
+
+    template <class T, std::size_t I>
+    bool set_enum(PyObject* handle, PyObject* value, const FieldObject& field)
+    {
+        return set_held(member_of<T, I>(handle), value,
+                        [&]<class E>(E& made)
+                        {
+                            const auto& described = Reflect<E>::members;
+                            const auto count = std::min(static_cast<std::size_t>(PyTuple_GET_SIZE(field.members)),
+                                                        described.size());
+                            for (std::size_t index = 0; index != count; ++index)
+                                if (PyTuple_GET_ITEM(field.members, static_cast<Py_ssize_t>(index)) == value)
+                                {
+                                    made = described[index].value;
+                                    return true;
+                                }
+                            return false;
+                        });
+    }
+
+    // A tuple, which nanobind would read as a list for Python to make one of: set from a tuple alone
+    template <class T, std::size_t I>
+    PyObject* get_tuple(PyObject* handle, const FieldObject&)
+    {
+        return read_held(member_of<T, I>(handle),
+                         []<class E>(const std::vector<E>& elements) -> PyObject*
+                         {
+                             PyObject* made = PyTuple_New(static_cast<Py_ssize_t>(elements.size()));
+                             for (std::size_t index = 0; made && index != elements.size(); ++index)
+                             {
+                                 const E& element = elements[index];
+                                 if (PyObject* item = given(element))
+                                     PyTuple_SET_ITEM(made, static_cast<Py_ssize_t>(index), item);
+                                 else
+                                     Py_CLEAR(made);
+                             }
+                             return made;
+                         });
+    }
+
+    template <class T, std::size_t I>
+    bool set_tuple(PyObject* handle, PyObject* value, const FieldObject&)
+    {
+        return set_held(member_of<T, I>(handle), value,
+                        [&]<class E>(std::vector<E>& made)
+                        {
+                            if (!PyTuple_CheckExact(value))
+                                return false;
+                            const Py_ssize_t count = PyTuple_GET_SIZE(value);
+                            made.reserve(static_cast<std::size_t>(count));
+                            for (Py_ssize_t index = 0; index != count; ++index)
+                            {
+                                E element{};
+                                if (!taken(PyTuple_GET_ITEM(value, index), element))
+                                    return false;
+                                made.push_back(std::move(element));
+                            }
+                            return true;
+                        });
+    }
+
+    // A frozenset, which nanobind would read as a set: set from a frozenset alone
+    template <class T, std::size_t I>
+    PyObject* get_set(PyObject* handle, const FieldObject&)
+    {
+        return read_held(member_of<T, I>(handle),
+                         []<class E>(const std::set<E>& elements) -> PyObject*
+                         {
+                             PyObject* made = PyFrozenSet_New(nullptr);
+                             for (const E& element : elements)
+                             {
+                                 PyObject* item = made ? given(element) : nullptr;
+                                 if (!item || PySet_Add(made, item) < 0)
+                                     Py_CLEAR(made);
+                                 Py_XDECREF(item);
+                             }
+                             return made;
+                         });
+    }
+
+    template <class T, std::size_t I>
+    bool set_set(PyObject* handle, PyObject* value, const FieldObject&)
+    {
+        return set_held(member_of<T, I>(handle), value,
+                        [&]<class E>(std::set<E>& made)
+                        {
+                            PyObject* items = PyFrozenSet_CheckExact(value) ? PyObject_GetIter(value) : nullptr;
+                            bool all = items != nullptr;
+                            while (all)
+                            {
+                                PyObject* item = PyIter_Next(items);
+                                if (!item)
+                                    break;
+                                E element{};
+                                all = taken(item, element);
+                                Py_DECREF(item);
+                                if (all)
+                                    made.insert(std::move(element));
+                            }
+                            Py_XDECREF(items);
+                            return all;
+                        });
+    }
+
+    // A Mapping, set from a dict alone: nanobind reads it as one
+    template <class T, std::size_t I>
+    bool set_map(PyObject* handle, PyObject* value, const FieldObject&)
+    {
+        return set_held(member_of<T, I>(handle), value,
+                        [&]<class K, class V>(std::map<K, V>& made)
+                        {
+                            if (!PyDict_CheckExact(value))
+                                return false;
+                            Py_ssize_t at = 0;
+                            PyObject* key = nullptr;
+                            PyObject* item = nullptr;
+                            while (PyDict_Next(value, &at, &key, &item))
+                            {
+                                K taken_key{};
+                                V taken_item{};
+                                if (!taken(key, taken_key) || !taken(item, taken_item))
+                                    return false;
+                                made.insert_or_assign(std::move(taken_key), std::move(taken_item));
+                            }
+                            return true;
+                        });
+    }
+
+    // The struct which an object of a class holds, if it is exactly of the class and holds one: else null
+    template <class S>
+    const S* struct_of(PyObject* value, PyObject* cls)
+    {
+        if (reinterpret_cast<PyObject*>(Py_TYPE(value)) != cls)
+            return nullptr;
+        PyObject* held = handle_of(value);
+        return held && reinterpret_cast<PyObject*>(Py_TYPE(held)) == nanobind::type<S>().ptr()
+                   ? nanobind::inst_ptr<S>(held)
+                   : nullptr;
+    }
+
+    // A struct held by value: read by nanobind, as a view or a copy, and made an object of its class here. Set
+    // from an object of exactly its class, which is copied
+    template <class T, std::size_t I>
+    PyObject* get_struct(PyObject* handle, const FieldObject& field)
+    {
+        PyObject* value = PyObject_GetAttr(handle, field.name);
+        if (!value || value == Py_None)
+            return value;
+        PyObject* wrapped = wrap(field.wraps, value);
+        Py_DECREF(value);
+        return wrapped;
+    }
+
+    template <class T, std::size_t I>
+    bool set_struct(PyObject* handle, PyObject* value, const FieldObject& field)
+    {
+        return set_held(member_of<T, I>(handle), value,
+                        [&]<class M>(M& made)
+                        {
+                            const auto* held = struct_of<typename StructOf<M>::type>(value, field.wraps);
+                            if (held)
+                                made = M(*held);
+                            return held != nullptr;
+                        });
+    }
+
+    // A tuple of structs held by value: read by nanobind and Python, and set from a tuple of objects of exactly
+    // their class
+    template <class T, std::size_t I>
+    bool set_structs(PyObject* handle, PyObject* value, const FieldObject& field)
+    {
+        return set_held(member_of<T, I>(handle), value,
+                        [&]<class S>(std::vector<S>& made)
+                        {
+                            if (!PyTuple_CheckExact(value))
+                                return false;
+                            const Py_ssize_t count = PyTuple_GET_SIZE(value);
+                            made.reserve(static_cast<std::size_t>(count));
+                            for (Py_ssize_t index = 0; index != count; ++index)
+                            {
+                                const S* held = struct_of<S>(PyTuple_GET_ITEM(value, index), field.wraps);
+                                if (!held)
+                                    return false;
+                                made.push_back(*held);
+                            }
+                            return true;
+                        });
+    }
+
+    // Makes an object of a bound class, with its native object: as the Python __new__ which it is in place of, and
+    // which it calls for a subclass, which is not of its native class. Its state is the class, the native class and
+    // that __new__
+    inline PyObject* object_new(PyObject* state, PyObject* const* arguments, Py_ssize_t count, PyObject* names)
+    {
+        auto* type = reinterpret_cast<PyTypeObject*>(PyTuple_GET_ITEM(state, 0));
+        if (count < 1 || arguments[0] != reinterpret_cast<PyObject*>(type) || (type->tp_flags & Py_TPFLAGS_IS_ABSTRACT))
+            return PyObject_Vectorcall(PyTuple_GET_ITEM(state, 2), arguments, static_cast<std::size_t>(count), names);
+
+        PyObject* obj = type->tp_alloc(type, 0);
+        PyObject* handle = obj ? PyObject_Vectorcall(PyTuple_GET_ITEM(state, 1), nullptr, 0, nullptr) : nullptr;
+        PyObject* attributes = handle ? PyObject_GenericGetDict(obj, nullptr) : nullptr;
+        const bool held = attributes && PyDict_SetItem(attributes, handle_key(), handle) == 0;
+        Py_XDECREF(attributes);
+        Py_XDECREF(handle);
+        if (!held)
+            Py_CLEAR(obj);
+        return obj;
+    }
+
+    // maker(cls, native, new): the __new__ of a bound class
+    inline PyObject* object_maker(PyObject*, PyObject* arguments)
+    {
+        static PyMethodDef made{"__new__", reinterpret_cast<PyCFunction>(reinterpret_cast<void (*)()>(object_new)),
+                                METH_FASTCALL | METH_KEYWORDS, nullptr};
+        if (PyTuple_GET_SIZE(arguments) != 3 || !PyType_Check(PyTuple_GET_ITEM(arguments, 0)))
+        {
+            PyErr_SetString(PyExc_TypeError, "maker(cls, native, new)");
+            return nullptr;
+        }
+        return PyCFunction_New(&made, arguments);
+    }
+
+    inline nanobind::object maker()
+    {
+        static PyMethodDef definition{"maker", object_maker, METH_VARARGS, nullptr};
+        return nanobind::steal(PyCFunction_New(&definition, nullptr));
+    }
+
+    // By name, the descriptor of each field of a struct: for dataclass_native._runtime to bind to its class
+    template <class T>
+    nanobind::dict fields()
+    {
+        nanobind::dict result;
+        auto* native = reinterpret_cast<PyTypeObject*>(nanobind::type<T>().ptr());
+        const auto add = [&]<std::size_t I>(std::integral_constant<std::size_t, I>)
+        {
+            using M = FieldType<T, I>;
+            using H = typename Held<M>::type;
+            const std::string_view name = std::get<I>(Reflect<T>::fields).name;
+            const nanobind::str key(name.data(), name.size());
+            PyObject* field = nullptr;
+            if constexpr (plain<M>)
+                field = field_new(key.ptr(), native, &get_plain<T, I>, &set_plain<T, I>, "plain");
+            else if constexpr (is_enum<M>)
+                field = field_new(key.ptr(), native, &get_enum<T, I>, &set_enum<T, I>, "enum");
+            else if constexpr (is_tuple<H>)
+                field = field_new(key.ptr(), native, &get_tuple<T, I>, &set_tuple<T, I>, "tuple");
+            else if constexpr (is_set<H>)
+                field = field_new(key.ptr(), native, &get_set<T, I>, &set_set<T, I>, "set");
+            else if constexpr (is_map<H>)
+                field = field_new(key.ptr(), native, nullptr, &set_map<T, I>, "map");
+            else if constexpr (is_struct<H>)
+                field = field_new(key.ptr(), native, &get_struct<T, I>, &set_struct<T, I>, "struct");
+            else if constexpr (is_structs<H>)
+                field = field_new(key.ptr(), native, nullptr, &set_structs<T, I>, "structs");
+            else
+                field = field_new(key.ptr(), native, nullptr, nullptr, "other");
+            if (!field)
+                throw nanobind::python_error();
+            result[key] = nanobind::steal(field);
+        };
+        [&]<std::size_t... I>(std::index_sequence<I...>)
+        {
+            (add(std::integral_constant<std::size_t, I>{}), ...);
+        }(std::make_index_sequence<std::tuple_size_v<std::remove_const_t<decltype(Reflect<T>::fields)>>>{});
+        return result;
+    }
+} // namespace dataclass_native::python

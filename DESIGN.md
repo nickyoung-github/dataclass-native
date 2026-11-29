@@ -244,6 +244,13 @@ extension module `pkg._mod_native`, which binds the module's types with nanobind
   `__eq__`, `__repr__`, `replace`, `fields` and `asdict` keep working: the frozen `__init__` uses
   `object.__setattr__`, which goes through data descriptors, as does setting a field of a class which is not
   frozen.
+- The descriptors, and the `__new__`, are the extension's own, written in C++ in `python.hpp`, so that Python runs
+  none of its own code to read a field or to make an object. A descriptor reads and sets, in the struct itself:
+  a number, text, an enum's member, a tuple or frozenset of those, and a struct held by value. It sets a `Mapping`
+  of them and a tuple of structs too, from a `dict` and from objects of exactly their class. For the rest, and for
+  whatever it is given which is not exactly what it takes, it asks nanobind, and Python's converters where there
+  is one: so what is rejected, and how, is as it was. An extension built before it had them is used with
+  descriptors written in Python, which do the same.
 - A class which is not frozen is held by reference, by whatever holds it: natively a `dataclass_native::Mutable<A>`,
   a reference-counted pointer to it. So the object a field is read as is the object it was given, and what is set
   on it is seen by all which hold it. Copies of a struct share it, as a shallow copy does in Python. It is compared
@@ -313,10 +320,11 @@ what an object is made from, before the native class checks it.
 
 ## Limitations
 
-- A field read goes through a Python descriptor, the native getter and a conversion: about 120 ns for a number
-  and 200–350 ns for an enum, struct or small container, against about 10–20 ns for a plain attribute. Constructing
-  an object is about five times slower. That suits messages, not hot loops. Generating the descriptors in C, or
-  making the Python class subclass the native type, could come later.
+- A field read goes through a descriptor, which is of the extension's own C++: about 25–40 ns for a number, text
+  or an enum, 45–65 ns for a small tuple of them and 120–180 ns for a struct, against about 10–20 ns for a plain
+  attribute. Constructing an object is two to five times as slow as a plain dataclass, each field set being
+  converted and copied into the struct. A union, a tuple of fixed length, a container of enums or of structs which
+  is read, and whatever is held by reference, is still converted by Python: which could move to C++ too.
 - Reading a container converts all of it, each time, and a `Mapping` is read as a new `dict`.
 - A datetime is stored as an instant, so is read back in UTC, whatever its timezone was.
 - `vars(obj)` doesn't show the fields of a bound class.

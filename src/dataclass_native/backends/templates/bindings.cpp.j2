@@ -55,4 +55,15 @@ NB_MODULE({{ extension }}, m)
 {% endfor %}
 
     m.attr("__schema__") = schema;
+{% if structs %}
+
+    // By name, the descriptors of each struct's fields: which its class is given, in place of Python's
+    nanobind::dict fields;
+{% for struct in structs %}
+    fields["{{ struct.name }}"] = dataclass_native::python::fields<{{ struct.type }}>();
+{% endfor %}
+    m.attr("__fields__") = fields;
+    // What makes an object of a class which is bound, with its native object
+    m.attr("__maker__") = dataclass_native::python::maker();
+{% endif %}
 }

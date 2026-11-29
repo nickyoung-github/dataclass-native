@@ -313,6 +313,13 @@ def test_generated_source():
             schema["Order"] = "{schema_hash(describe(Order))}";
 
             m.attr("__schema__") = schema;
+
+            // By name, the descriptors of each struct's fields: which its class is given, in place of Python's
+            nanobind::dict fields;
+            fields["Order"] = dataclass_native::python::fields<::schemas::sub::inner::Order>();
+            m.attr("__fields__") = fields;
+            // What makes an object of a class which is bound, with its native object
+            m.attr("__maker__") = dataclass_native::python::maker();
         }}
         """
     )
@@ -384,3 +391,72 @@ def test_cli(tmp_path, capsys):
         "extensions.cmake",
     } <= written
     assert len(written) == 19
+
+
+_DESCRIPTORS = """
+    import schemas._common_native as extension
+    {before}
+    from schemas.common import Currency, Money, Party, Side
+
+    money = Money(1.5, Currency.EUR)
+    amount, currency = vars(Money)["amount"], vars(Money)["currency"]
+    print(type(amount).__name__, type(Money.__new__).__name__)
+    # As the dataclass's own attribute: its default, if it has one
+    print(Money.currency, hasattr(Party, "name"))
+    print(money.amount, money.currency, Party("Acme", "LEI1", 3).rating)
+    # An enum's value is taken for its member, and what is of neither is not taken
+    print(Money(2.0, 2).currency, Money(side := 3.0).amount)
+    for invalid in ("two", None):
+        try:
+            Money(invalid)
+        except TypeError as e:
+            print(e)
+    try:
+        del money.amount
+    except AttributeError as e:
+        print(type(e).__name__)
+"""
+
+_AS_DESCRIBED = [
+    "Currency.USD False",
+    "1.5 Currency.EUR 3",
+    "Currency.EUR 3.0",
+    "Money.amount cannot be 'two'",
+    "Money.amount cannot be None",
+    # As its class is frozen
+    "FrozenInstanceError",
+]
+
+
+def test_fields_are_the_extensions_own(built):
+    """Each field of a bound class is a descriptor of its extension, and its objects are made by it"""
+    lines = _run(built, Mode.STRICT, _DESCRIPTORS.format(before="")).splitlines()
+    assert lines == ["Field builtin_function_or_method", *_AS_DESCRIBED]
+    kinds = _run(
+        built,
+        Mode.STRICT,
+        """
+        from schemas.kinds import Graded, Kinds
+        from schemas.mutable import Address, Customer
+        Kinds(), Graded(), Customer("ann", Address("London"))
+        for cls in (Kinds, Graded, Customer):
+            kinds = sorted(f"{name}={field.kind}" for name, field in vars(cls).items() if hasattr(field, "kind"))
+            print(cls.__name__, *kinds)
+        """,
+    ).splitlines()
+    # What each reads or sets without nanobind: else other
+    assert kinds == [
+        (
+            "Kinds blobs=tuple by_name=other container=other nested=other number=other octets=plain pair=other "
+            "sides=other tagged=other"
+        ),
+        "Graded by_side=other currencies=other either=other level=enum levels=other side=enum",
+        "Customer address=struct age=plain name=plain previous=structs tags=tuple",
+    ]
+
+
+def test_extension_built_before_it_had_descriptors(built):
+    """Which is used as it was, with those of Python"""
+    before = "del extension.__fields__, extension.__maker__"
+    lines = _run(built, Mode.STRICT, _DESCRIPTORS.format(before=before)).splitlines()
+    assert lines == ["_Field function", *_AS_DESCRIBED]
