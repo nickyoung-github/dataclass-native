@@ -99,7 +99,7 @@ def _rust() -> Path:
     crate = BUILD / "rust" / "extension"
     subprocess.run(
         # Not stripped, as the loader of macOS has refused one which cargo had
-        ["cargo", "build", "--release", "--quiet"]
+        ["cargo", "build", "--release", "--quiet", "--features", "arrow"]
         + ["--config", "profile.release.strip=false"],
         cwd=crate,
         env=os.environ

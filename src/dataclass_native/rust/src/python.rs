@@ -942,3 +942,120 @@ pub fn from_json<T: json::Form>(of: &str, data: &[u8]) -> PyResult<T> {
         })
     })
 }
+
+/// Structs as Arrow tables, and those which tables hold: what the class of each has as `__arrow__` and
+/// `__from_arrow__`, which dataclass_native's to_arrow and from_arrow call. A table is given as the capsules of the
+/// Arrow PyCapsule interface, of its schema and of its array, which pyarrow imports and exports without copying
+#[cfg(feature = "arrow")]
+pub use held_in_arrow::{from_arrow, to_arrow};
+
+#[cfg(feature = "arrow")]
+mod held_in_arrow {
+    use crate::arrow::arrow_array::ffi::{from_ffi, FFI_ArrowArray, FFI_ArrowSchema};
+    use crate::arrow::arrow_array::{make_array, Array, ArrayRef, RecordBatch, StructArray};
+    use crate::arrow::arrow_schema::DataType;
+    use crate::arrow::{self, Table, Tables};
+    use arrow_data::ArrayData;
+    use pyo3::exceptions::PyValueError;
+    use pyo3::prelude::*;
+    use pyo3::types::{PyCapsule, PyDict};
+    use std::ffi::{c_char, c_void, CStr};
+    use std::sync::Arc;
+
+    type Capsules<'py> = (Bound<'py, PyCapsule>, Bound<'py, PyCapsule>);
+
+    /// A schema as the Arrow C data interface has it, which is how arrow-rs holds one
+    #[repr(C)]
+    struct Schema {
+        format: *const c_char,
+        name: *const c_char,
+        metadata: *const c_char,
+        flags: i64,
+        n_children: i64,
+        children: *mut *mut Schema,
+        dictionary: *mut Schema,
+        release: Option<unsafe extern "C" fn(*mut Schema)>,
+        private_data: *mut c_void,
+    }
+
+    /// Says of each map that its keys are in order: which arrow-rs does not, of one which is a field
+    unsafe fn sorted(schema: *mut Schema) {
+        const MAP_KEYS_SORTED: i64 = 4;
+        if CStr::from_ptr((*schema).format) == c"+m" {
+            (*schema).flags |= MAP_KEYS_SORTED;
+        }
+        for child in 0..(*schema).n_children as usize {
+            sorted(*(*schema).children.add(child));
+        }
+        if !(*schema).dictionary.is_null() {
+            sorted((*schema).dictionary);
+        }
+    }
+
+    fn capsules<'py>(py: Python<'py>, table: &RecordBatch) -> PyResult<Capsules<'py>> {
+        let schema = FFI_ArrowSchema::try_from(table.schema().as_ref());
+        let mut schema = schema.map_err(|error| PyValueError::new_err(error.to_string()))?;
+        unsafe { sorted(std::ptr::from_mut(&mut schema).cast()) };
+        let array = FFI_ArrowArray::new(&StructArray::from(table.clone()).to_data());
+        Ok((
+            PyCapsule::new_with_value(py, schema, c"arrow_schema")?,
+            PyCapsule::new_with_value(py, array, c"arrow_array")?,
+        ))
+    }
+
+    /// The capsules of the table of some structs, and those of each class they may share, with its tag
+    pub fn to_arrow<'a, 'py, T: Table>(
+        py: Python<'py>,
+        values: impl IntoIterator<Item = &'a T>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let tables = arrow::to_arrow(values).map_err(|error| PyValueError::new_err(error.0))?;
+        let shared = tables.shared.iter().map(|(tag, table)| Ok((tag.as_str(), capsules(py, table)?)));
+        Ok((capsules(py, &tables.root)?, shared.collect::<PyResult<Vec<_>>>()?).into_pyobject(py)?.into_any())
+    }
+
+    /// The table which capsules are of, which it takes: or None, if it is not one of rows
+    fn imported(schema: &Bound<'_, PyAny>, array: &Bound<'_, PyAny>) -> PyResult<Option<RecordBatch>> {
+        let schema = schema.cast::<PyCapsule>()?.pointer_checked(Some(c"arrow_schema"))?;
+        let array = array.cast::<PyCapsule>()?.pointer_checked(Some(c"arrow_array"))?;
+        // What the capsules hold is as their names say, by the interface
+        let data = unsafe {
+            let array = FFI_ArrowArray::from_raw(array.as_ptr().cast());
+            from_ffi(array, schema.cast::<FFI_ArrowSchema>().as_ref())
+        };
+        let Some(rows) = data.ok().and_then(|data| rows(&data)) else { return Ok(None) };
+        Ok(rows.as_any().downcast_ref::<StructArray>().filter(|rows| rows.null_count() == 0).map(RecordBatch::from))
+    }
+
+    /// The array which what was imported is of. A struct which is some of the rows of another, as a table which
+    /// is some of the rows of another has, is made here: arrow-rs takes the rows of what is within it twice
+    fn rows(data: &ArrayData) -> Option<ArrayRef> {
+        let DataType::Struct(fields) = data.data_type() else { return Some(make_array(data.clone())) };
+        let (offset, len) = (data.offset(), data.len());
+        let within = |child: &ArrayData| rows(child).filter(|held| offset + len <= held.len());
+        let children: Option<Vec<ArrayRef>> = data.child_data().iter().map(within).collect();
+        let children = children?.iter().map(|held| held.slice(offset, len)).collect::<Vec<_>>();
+        let nulls = data.nulls().cloned();
+        Some(Arc::new(if fields.is_empty() {
+            StructArray::new_empty_fields(len, nulls)
+        } else {
+            StructArray::try_new(fields.clone(), children, nulls).ok()?
+        }))
+    }
+
+    /// The structs which tables hold, given as their capsules: shared is of those of the objects they share, by
+    /// tag. None if the tables are not read, for whatever reason: Python then reads them, or says why not
+    pub fn from_arrow<T: Table>(
+        schema: &Bound<'_, PyAny>,
+        array: &Bound<'_, PyAny>,
+        shared: &Bound<'_, PyDict>,
+    ) -> PyResult<Option<Vec<T>>> {
+        let Some(root) = imported(schema, array)? else { return Ok(None) };
+        let mut tables = Tables { root, shared: Vec::new() };
+        for (tag, held) in shared.iter() {
+            let (schema, array): (Bound<'_, PyAny>, Bound<'_, PyAny>) = held.extract()?;
+            let Some(table) = imported(&schema, &array)? else { return Ok(None) };
+            tables.shared.push((tag.extract()?, table));
+        }
+        Ok(arrow::from_arrow(&tables).ok())
+    }
+}

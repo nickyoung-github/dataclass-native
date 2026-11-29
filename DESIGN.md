@@ -277,7 +277,21 @@ the structs, by [pyo3](https://pyo3.rs), as nanobind does in those of C++.
   its members reads it. serde_json is given a formatter which writes a float as Python does, so the text is
   that of Python and C++, though it need not be. What is rejected is said as serde says it.
 
-Not yet in Rust, so done by Python for what is held in it: Arrow.
+- Arrow is by [arrow-rs](https://github.com/apache/arrow-rs), with the crate's feature `arrow`: of its crates
+  for arrays alone, not of all of it, and of one major version, 59, as the arrays of two do not mix in a
+  program. So what is made is a `RecordBatch`, which the rest of Rust's Arrow takes. The generated code says
+  what each struct, enum and union is by the crate's macros `arrow_struct!`, `arrow_enum!` and `arrow_union!`,
+  which are of nothing without the feature. Each type has a builder of its column, and a reader of one, of its
+  own type: so nothing is found by name or cast as each row is held, or read.
+- What an object shares is given its row before it is held, by first going through what it shares: so that the
+  rows of each table are in the order in which Python has them, though the table of each class is built whole.
+- An extension holds its classes in Arrow only if its crate has a feature `arrow`, and is built with it: as
+  arrow-rs is much to build, and Python holds them otherwise. Tables go to and from Python as the capsules of
+  the Arrow PyCapsule interface, which the extension makes itself, as that of C++ does: not by a crate which
+  is tied to a version of pyo3.
+- Two faults of arrow-rs are worked around, where tables go to and from Python: it does not say that the keys of
+  a map which is a field are in order, and it takes the rows of a struct within a struct twice, where the outer
+  is some of the rows of another, as when a table has been sliced.
 
 ## Python runtime
 
@@ -439,8 +453,8 @@ what an object is made from, before the native class checks it.
    depends on nothing; and Python's objects stored in the structs, as they are in those of C++, by an extension
    generated for pyo3, with arrays which share their numbers with numpy; and functions written in Rust,
    called as those of C++ are, and fields read and set by descriptors of the extension's own, as those of
-   C++ are; and msgpack, and JSON by serde. To come: Arrow in Rust, which Python does until then; and an
-   example built with maturin.
+   C++ are; and msgpack, JSON by serde, and Arrow by arrow-rs. To come: Parquet from Rust alone, which
+   arrow-rs has; and an example built with maturin.
 6. **Done:** classes which are not frozen, whose fields may be set, held by reference, and whose arrays may be
    written to. To come: lists.
 7. JSON. The aim is that pydantic's `TypeAdapter` reads what this writes, and this reads what it writes: not that

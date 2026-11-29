@@ -163,6 +163,8 @@ def test_common(sources):
                 dataclass_native::serde_by_form!([] Currency);
             }
 
+            dataclass_native::arrow_enum!(Currency { USD = "USD", EUR = "EUR", GBP = "GBP" });
+
             #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
             #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
             #[repr(i8)]
@@ -234,6 +236,8 @@ def test_common(sources):
 
                 dataclass_native::serde_by_form!([] Side);
             }
+
+            dataclass_native::arrow_enum!(Side { BUY = "BUY", SELL = "SELL" });
 
             #[derive(Debug, Clone, PartialEq)]
             pub struct Money {
@@ -340,6 +344,13 @@ def test_common(sources):
 
                 dataclass_native::serde_by_form!([] Money);
             }
+
+            dataclass_native::arrow_struct!(
+                Money, "schemas.common.Money", false, [], {
+                0: amount: f64 = "amount", false;
+                1: currency: Currency = "currency", true;
+            }
+            );
             """
         )
     )
@@ -552,7 +563,44 @@ fn main() {
 
     #[cfg(feature = "json")]
     json(&keyed, &curve, &surface, &path, &first);
+    #[cfg(feature = "arrow")]
+    arrow(&keyed, &curve, &surface, &path, &both);
     println!("ok");
+}
+
+/// As Arrow tables, by arrow-rs: as ARROW_FORMAT.md has it, and read back as what was held
+#[cfg(feature = "arrow")]
+fn arrow(keyed: &Everything, curve: &Curve, surface: &Surface, path: &Path, links: &(Shared<Link>, Shared<Link>)) {
+    use dataclass_native::arrow::arrow_array::Array;
+    use dataclass_native::arrow::{from_arrow, to_arrow, Tables};
+
+    let moneys = [Money { amount: 1.5, currency: Currency::EUR }, Money::default()];
+    let tables = to_arrow(&moneys).unwrap();
+    assert_eq!((tables.root.num_rows(), tables.root.num_columns(), tables.shared.len()), (2, 2, 0));
+    assert_eq!(tables.root.schema().metadata()["dataclass_native:tag"], "schemas.common.Money");
+    assert_eq!(tables.root.schema().field(1).data_type().to_string(), "Dictionary(Int32, Utf8)");
+    assert_eq!(from_arrow::<Money>(&tables).unwrap(), moneys);
+    // A column which is not there is of its default, if it has one
+    let amounts = tables.root.project(&[0]).unwrap();
+    assert_eq!(from_arrow::<Money>(&Tables { root: amounts, shared: Vec::new() }).unwrap()[0].amount, 1.5);
+    let currencies = Tables { root: tables.root.project(&[1]).unwrap(), shared: Vec::new() };
+    assert!(from_arrow::<Money>(&currencies).is_err());
+
+    let kinds = [Kinds::default(), Kinds { number: KindsNumber::Str("x".to_string()), ..Kinds::default() }];
+    assert_eq!(from_arrow::<Kinds>(&to_arrow(&kinds).unwrap()).unwrap(), kinds);
+    assert_eq!(from_arrow::<Everything>(&to_arrow([keyed]).unwrap()).unwrap(), [keyed.clone()]);
+    assert_eq!(from_arrow::<Curve>(&to_arrow([curve]).unwrap()).unwrap(), [curve.clone()]);
+    assert_eq!(from_arrow::<Surface>(&to_arrow([surface]).unwrap()).unwrap(), [surface.clone()]);
+    assert_eq!(from_arrow::<Path>(&to_arrow([path]).unwrap()).unwrap(), [path.clone()]);
+
+    // What is shared is a row of the table of its class, once: and is still shared when it is read
+    let (first, last) = links;
+    let held = [(**first).clone(), Link { name: "c".to_string(), next: Some(last.clone()) }];
+    let tables = to_arrow(&held).unwrap();
+    let (tag, shared) = &tables.shared[0];
+    assert_eq!((tag.as_str(), shared.num_rows(), tables.root.column(1).null_count()), ("schemas.kinds.Link", 1, 0));
+    let read = from_arrow::<Link>(&tables).unwrap();
+    assert!(read == held && Shared::ptr_eq(read[0].next.as_ref().unwrap(), read[1].next.as_ref().unwrap()));
 }
 
 /// As JSON, by serde: as JSON_FORMAT.md has it, and read back as what was written
@@ -582,10 +630,12 @@ fn json(keyed: &Everything, curve: &Curve, surface: &Surface, path: &Path, link:
 
 
 @needs_cargo
-@pytest.mark.parametrize("features", [(), ("--features", "json")])
+@pytest.mark.parametrize(
+    "features", [(), ("--features", "json"), ("--features", "arrow")]
+)
 def test_cargo_compiles_it(sources, features):
     """With warnings as errors, and it holds what it is to: with no crate but dataclass-native's own, which has
-    serde only with its feature json"""
+    serde only with its feature json, and arrow-rs only with its feature arrow"""
     # Kept between runs, so that only what has changed is built
     crate = BUILD / "crate"
     shutil.rmtree(crate / "src", ignore_errors=True)
@@ -603,6 +653,7 @@ def test_cargo_compiles_it(sources, features):
             edition = "2021"
 
             [features]
+            arrow = ["dataclass_native/arrow"]
             json = ["dataclass_native/json"]
 
             [dependencies]
