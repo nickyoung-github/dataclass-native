@@ -116,8 +116,10 @@ Written by this, and read by pydantic's `TypeAdapter` of the same type, or the r
 - `bytes` need `ser_json_bytes="base64"` and `val_json_bytes="base64"`, as pydantic's default is to write them as
   text.
 - A float which is not finite needs `ser_json_inf_nan="strings"`, as pydantic's default is to write `null`.
-- pydantic writes a `DiscriminatedUnion` as its member, not as `{"t": ..., "v": ...}`, and a `tuple[UInt8, ...]` as
-  an array of numbers, so of these neither reads the other's. Nor does pydantic read a numpy array.
+- A `DiscriminatedUnion` is [pydantic-addons](https://github.com/nickyoung-github/pydantic-addons)', which
+  tells pydantic to write and read it as `{"t": ..., "v": ...}`, with these tags.
+- pydantic writes a `tuple[UInt8, ...]` as an array of numbers, so of that neither reads the other's. Nor does
+  pydantic read a numpy array.
 - pydantic does not read an object whose keys are of an enum of ints, though it writes one as this does.
 - pydantic reads a datetime with the offset it was written with, and this reads it as UTC: they are equal.
 
