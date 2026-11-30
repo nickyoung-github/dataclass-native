@@ -215,9 +215,9 @@ modules may be anywhere in a crate.
 
 - The generated code uses the crate `dataclass_native`, which depends on nothing but for its features: pyo3
   for `python`, serde for `json` and arrow-rs for `arrow`. It is released to crates.io with the Python package,
-  at its version, as what is generated and the crate are of each other: the release is refused if the crate's
-  version is not the tag's. It is also in the Python package, where `dataclass-native rust-dir` prints, to
-  depend on by path.
+  at its version, as what is generated and the crate are of each other: which is the tag's, written to its
+  `Cargo.toml` when it is released. It is also in the Python package, where `dataclass-native rust-dir`
+  prints, to depend on by path.
 - Names are Python's: a struct's, its fields', an enum's and its members', so `Currency::USD`. One which is a
   keyword of Rust has `_` after it.
 - A struct has the defaults of its class, as its `Default`: a field which has none has that of its type, as in C++.
@@ -345,6 +345,16 @@ This is all that the Python runtime asks of an extension, whatever it is written
   whatever it is given which is not exactly what it takes, it asks nanobind, and Python's converters where there
   is one: so what is rejected, and how, is as it was. An extension built before it had them is used with
   descriptors written in Python, which do the same.
+- A default is not set where the struct already holds it. The struct which is generated has the defaults of its
+  class, and the dataclass's own `__init__` sets every field, whether given or not: so of an object being made,
+  each default would be converted and set though it is there already. When a class is bound, a native object is
+  made and each of its fields read: where one is the class's default, the descriptor is told so, and then sets
+  nothing when it is given that default and the struct's field is still what it is of a struct newly made. So it
+  is right of an object which is not frozen, of which a field may be set back to its default: and of an extension
+  built before a default was changed, of which that default is then set as before. Defaults are thus still not of
+  the schema's hash. A default is told by which object it is: or by what it equals, if it is of a
+  `default_factory`. One which is held by reference is not skipped, as it is which object it is that matters,
+  unless it is None or holds nothing. The descriptors written in Python do not do this.
 - A class which is not frozen is held by reference, by whatever holds it: natively a `dataclass_native::Mutable<A>`,
   a reference-counted pointer to it. So the object a field is read as is the object it was given, and what is set
   on it is seen by all which hold it. Copies of a struct share it, as a shallow copy does in Python. It is compared

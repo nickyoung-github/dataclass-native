@@ -28,7 +28,7 @@ from weakref import WeakValueDictionary
 from . import schema as s
 from ._mode import ENV_VAR, Mode
 from ._native import NativeBindingError, extension_name
-from .introspect import describe, resolve
+from .introspect import describe, resolve, walk
 
 HANDLE = "__native__"
 
@@ -68,6 +68,8 @@ class _Binding:
         """By name, the extension's own descriptor of the field, if it has them: and what it is told of the field"""
         self.maker: Any = None
         """What gives the extension's own __new__ for the class, if it has one"""
+        self.plain: set[str] = set()
+        """The fields whose values are no more than what they equal: so not what is held by reference, nor an array"""
 
 
 _lock = RLock()
@@ -215,6 +217,8 @@ def _binding(cls: type) -> _Binding:
     binding.maker = getattr(extension, "__maker__", None)
     for f in struct.fields:
         binding.fields[f.name] = _to_native(f.type), _from_native(f.type)
+        if not any(_by_reference(t) or isinstance(t, s.Array) for t in walk(f.type)):
+            binding.plain.add(f.name)
         if f.name in descriptors:
             inner = f.type.inner if isinstance(f.type, s.Optional) else f.type
             # What it is told, to read and set without Python: the members of an enum, the class of a struct which
@@ -544,7 +548,7 @@ def _native_value_type(t: s.Type) -> type:
 class _Field:
     """A field of a bound class: gets and sets the member of the instance's native object"""
 
-    __slots__ = ("default", "from_native", "name", "to_native")
+    __slots__ = ("default", "fresh", "from_native", "made", "name", "to_native")
 
     def __init__(
         self, name: str, default: Any, to_native: _Converter, from_native: _Converter
@@ -553,6 +557,11 @@ class _Field:
         self.default = default
         self.to_native = to_native
         self.from_native = from_native
+        self.fresh: Any = MISSING
+        """The field's default, if a native object newly made already holds it: which the extension's own descriptor
+        then need not set again, of an object being made"""
+        self.made = False
+        """Whether that default is made anew for each object, so is told by what it equals, not by what it is"""
 
     def __get__(self, obj: Any, owner: type | None = None) -> Any:
         if obj is None:
@@ -630,13 +639,38 @@ def _setstate(self: Any, state: dict[str, Any]):
         object.__setattr__(self, name, value)
 
 
+def _fresh(binding: _Binding, f: Any, fresh: Any, field: _Field) -> tuple[Any, bool]:
+    """The default of a field, if a native object newly made holds it: and whether it is made anew for each object"""
+    made = f.default_factory is not MISSING
+    try:
+        default = f.default_factory() if made else field.default
+        # None, and a container of nothing, are of no object: so may be the default even of what is held by
+        # reference, where which object it is matters
+        empty = default is None or (
+            isinstance(default, tuple | frozenset | Mapping) and not default
+        )
+        if default is MISSING or not (empty or f.name in binding.plain):
+            return MISSING, False
+        held = getattr(fresh, f.name)
+        if field.from_native and held is not None:
+            held = field.from_native(held)
+        return (default, made) if (held == default) is True else (MISSING, False)
+    except Exception:  # noqa: BLE001
+        # Whatever a default or its comparison raises: it is then set as it was before
+        return MISSING, False
+
+
 def _install(binding: _Binding):
     cls = binding.cls
+    # As new, so holding what the native class has as its defaults: which may not be the class's own, if the
+    # extension was built before they were changed
+    fresh = binding.native() if binding.descriptors else None
     for f in fields(cls):
         # The attribute the dataclass has is its default, if any
         default = getattr(cls, f.name, MISSING)
         field: Any = _Field(f.name, default, *binding.fields[f.name])
         if f.name in binding.descriptors:
+            field.fresh, field.made = _fresh(binding, f, fresh, field)
             # Which does as it does, without Python: and reads an enum's member itself, if told them
             descriptor, *told = binding.descriptors[f.name]
             field = descriptor.bound(field, MISSING, *told)

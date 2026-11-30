@@ -460,3 +460,30 @@ def test_extension_built_before_it_had_descriptors(built):
     before = "del extension.__fields__, extension.__maker__"
     lines = _run(built, Mode.STRICT, _DESCRIPTORS.format(before=before)).splitlines()
     assert lines == ["_Field function", *_AS_DESCRIBED]
+
+
+# A class as the extension's, but of another default than the extension was built with: as when one has been changed
+_OTHER_DEFAULT = """
+    import dataclasses
+    from dataclass_native import native
+    from schemas.common import Currency
+
+    source = (
+        "@native\\n"
+        "@dataclass(frozen=True)\\n"
+        "class Money:\\n"
+        "    amount: float\\n"
+        "    currency: Currency = Currency.GBP\\n"
+    )
+    scope = {"__name__": "schemas.common", "native": native, "dataclass": dataclasses.dataclass, "Currency": Currency}
+    exec(source, scope)
+    Money = scope["Money"]
+    money = Money(1.0)
+    print(list(vars(money)), money.currency, Money(1.0, Currency.USD).currency, Money(1.0, Currency.GBP).currency)
+"""
+_OWN_DEFAULT = ["['__native__']", "Currency.GBP", "Currency.USD", "Currency.GBP"]
+
+
+def test_default_other_than_the_extensions(built):
+    """Which is the class's own: a default is not set only where a native object newly made is found to hold it"""
+    assert _run(built, Mode.STRICT, _OTHER_DEFAULT).split() == _OWN_DEFAULT

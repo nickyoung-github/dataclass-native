@@ -67,6 +67,14 @@ def test_fields_are_set():
     assert node.next.name == "b"
     node.next = None
     assert node.next is None
+    # A default is set as any other value is, once the field is of another: though not of an object being made
+    for age in (0, 5, Customer.age):
+        customer.age = age
+        assert customer.age == age
+    for tags in ((), ("c",), Customer.tags):
+        customer.tags = tags
+        assert customer.tags == tags
+    customer.age, customer.tags = 31, ("a", "b")
     if BOUND:
         assert list(vars(customer)) == ["__native__"]
         invalid: Any = "old"

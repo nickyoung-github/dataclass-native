@@ -165,7 +165,7 @@ released with the Python package, at its version: so depend on the version of wh
 
 ```toml
 [dependencies]
-dataclass_native = "=1.2.0"
+dataclass_native = "=1.3.0"
 ```
 
 It is also in the Python package, where `dataclass-native rust-dir` prints, to depend on by path.
@@ -441,36 +441,37 @@ tables, of the classes of [tests/schemas](tests/schemas).
 
 | Nanoseconds to | `pure` | C++ | Rust | C++, Python's descriptors | Rust, Python's descriptors |
 |---|---:|---:|---:|---:|---:|
-| Make `Money(1.5, Currency.EUR)` | 159 | 300 | 431 | 838 | 904 |
-| Make a `Trade`, of 19 fields | 1,126 | 3,568 | 4,006 | 6,293 | 6,705 |
-| Make a `Customer`, which is not frozen | 104 | 338 | 563 | 1,447 | 1,566 |
-| Read a float | 9 | 29 | 46 | 113 | 112 |
-| Read an enum | 18 | 25 | 40 | 174 | 187 |
-| Read a str | 9 | 39 | 56 | 121 | 119 |
-| Read a nested object | 18 | 153 | 169 | 298 | 312 |
-| Read a `Shared` object | 9 | 149 | 203 | 217 | 262 |
-| Read a tuple of 3 strs | 9 | 104 | 154 | 210 | 262 |
-| Read an array of 1,000 floats | 9 | 299 | 418 | 400 | 485 |
-| Set an int | 17 | 24 | 41 | 132 | 134 |
-| Set a str | 9 | 30 | 60 | 139 | 152 |
-| Set a nested object | 9 | 58 | 107 | 190 | 235 |
+| Make `Money(1.5, Currency.EUR)` | 158 | 304 | 438 | 842 | 900 |
+| Make a `Trade`, of 19 fields | 1,115 | 2,451 | 2,955 | 6,162 | 6,795 |
+| Make a `Customer`, which is not frozen | 104 | 337 | 551 | 1,444 | 1,553 |
+| Read a float | 9 | 29 | 45 | 113 | 111 |
+| Read an enum | 18 | 25 | 40 | 175 | 190 |
+| Read a str | 9 | 39 | 55 | 123 | 121 |
+| Read a nested object | 17 | 161 | 171 | 299 | 326 |
+| Read a `Shared` object | 9 | 144 | 212 | 214 | 265 |
+| Read a tuple of 3 strs | 9 | 104 | 173 | 215 | 250 |
+| Read an array of 1,000 floats | 9 | 308 | 420 | 407 | 503 |
+| Set an int | 17 | 25 | 42 | 132 | 133 |
+| Set a str | 9 | 30 | 61 | 139 | 151 |
+| Set a nested object | 9 | 58 | 110 | 189 | 234 |
 
 A bound object is slower to make and to read than a plain dataclass, as each field is converted to and from what
 the struct holds, where Python only keeps a reference: by some three times for a number in C++, and five in
 Rust, and more for what Python must make an object of each time it is read. An array is not copied, whatever
-its size.
+its size. A field which is given its default is not set when an object is made, as the struct already holds it:
+so a class with many defaults, as `Trade` has, costs less to make than its fields would to set.
 
 What is gained is in what native code then does with the structs, without Python: as in serialising. An `Order`
 here is of two customers, each with two addresses: 15 values, in 7 objects. Arrow is of 10,000 of them.
 
 | Microseconds, for each `Order`, to | `pure` | C++ | Rust |
 |---|---:|---:|---:|
-| Write msgpack | 8.9 | 1.9 | 1.8 |
-| Read msgpack | 24.5 | 2.6 | 2.8 |
-| Write JSON | 10.7 | 2.3 | 2.0 |
-| Read JSON | 13.8 | 3.2 | 2.7 |
-| Write Arrow | 11.5 | 0.4 | 0.3 |
-| Read Arrow | 9.4 | 0.8 | 0.7 |
+| Write msgpack | 8.8 | 1.9 | 1.8 |
+| Read msgpack | 24.6 | 2.6 | 2.7 |
+| Write JSON | 10.9 | 2.3 | 2.0 |
+| Read JSON | 13.6 | 3.2 | 2.7 |
+| Write Arrow | 11.3 | 0.4 | 0.3 |
+| Read Arrow | 9.4 | 0.7 | 0.8 |
 
 C++ and Rust write and read the structs themselves: Rust's Arrow with the feature `arrow` of its crate, without
 which Python does it, reading each field from the struct, which is slower than `pure`.
