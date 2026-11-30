@@ -6,6 +6,11 @@ Rust implement it, Rust by [serde](https://serde.rs). What is asked of them is l
 others write: they do also write the same text as each other, but need not. The Python one is the reference:
 where this document and it disagree, one of them has a bug.
 
+Where pydantic is installed, it is also what writes and reads the objects which Python holds itself, as it does
+every object in `pure` mode: several times faster than the Python does, and as this document has it, but for
+what is said of it below. It is given a schema made from the type, not the one a `TypeAdapter` would make. The
+Python still says why a value or data is refused, and writes and reads what pydantic has no equal of.
+
 A reader is given the type it is to read, as with [msgpack](WIRE_FORMAT.md).
 
 ## Values
@@ -40,6 +45,9 @@ A reader is given the type it is to read, as with [msgpack](WIRE_FORMAT.md).
 It is written as UTF-8, with no spaces between its tokens: `to_json` gives `bytes`. A float is written as Python
 writes one: in the fewest digits which read back as it, in full from `0.0001` to `1000000000000000.0` and with an
 exponent beyond, as `1e-05` and `1e+16`. A `Float32` is written as the `float` of the same value.
+
+pydantic writes a float as it does, which is `0.00001` where Python writes `1e-05`, and a timedelta of a year or
+more with its years, as `"P1Y35D"`: each of which the others read.
 
 For example, `Money(1.5, Currency.EUR)`, whose currencies are numbered, is `{"amount":1.5,"currency":2}`.
 
@@ -98,6 +106,9 @@ others.
 Rust reads as serde does, which is otherwise of what none of them writes: `-0` is not an integer to it, and is
 the float `-0.0`; and the text of a number which is a key may have no spaces about it, as Python allows.
 
+pydantic likewise reads as it does: of a key which is twice in an object, the last; and it does not notice `NaN`
+or `Infinity` within an entry which is ignored.
+
 ## With pydantic
 
 Written by this, and read by pydantic's `TypeAdapter` of the same type, or the reverse:
@@ -109,6 +120,9 @@ Written by this, and read by pydantic's `TypeAdapter` of the same type, or the r
   an array of numbers, so of these neither reads the other's. Nor does pydantic read a numpy array.
 - pydantic does not read an object whose keys are of an enum of ints, though it writes one as this does.
 - pydantic reads a datetime with the offset it was written with, and this reads it as UTC: they are equal.
+
+This is of a `TypeAdapter` of your own. None of it is so of what this writes and reads by pydantic itself, which
+is this format.
 
 ## Not decided
 
