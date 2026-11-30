@@ -582,8 +582,8 @@ CONFIG = ConfigDict(
 )
 
 
-# Which pydantic writes as its member, and as an array of numbers
-NOT_AS_PYDANTIC = (DiscriminatedUnion[str, bytes], tuple[UInt8, ...], Money)
+# Which pydantic writes as an array of numbers, and by the number of its currency's name
+NOT_AS_PYDANTIC = (tuple[UInt8, ...], Money)
 # Nor what it wrote itself: a key which is of an enum of ints
 PYDANTIC_DOES_NOT_READ = (Mapping[Currency, Side],)
 
@@ -597,6 +597,25 @@ def test_pydantic_reads_and_writes_values(tp, value):
     if tp not in PYDANTIC_DOES_NOT_READ:
         assert adapter.validate_json(to_json(value, tp)) == value
     assert from_json(tp, adapter.dump_json(value)) == value
+
+
+def test_tags_are_those_pydantic_addons_gives():
+    """By which pydantic writes a DiscriminatedUnion as this does: of a size of number, and of a class given one"""
+    from pydantic_addons import tag
+
+    from dataclass_native import Float64, Int64, UInt64
+    from dataclass_native.introspect import _tag, resolve
+
+    scalars = (bool, int, Int8, Int64, UInt8, UInt64, float, Float32, Float64, str)
+    others = (bytes, dt.date, dt.time, dt.datetime, NaiveDatetime, dt.timedelta, UUID)
+    for tp in (*scalars, *others, Price, Side, Currency, Money, Party, Shared[Party]):
+        assert tag(tp) == _tag(resolve(tp, "here")), tp
+    assert tag(Party) == "party.v1" and tag(UInt8) == "uint8"
+    adapter = TypeAdapter(DiscriminatedUnion[Int8, Float32, str])
+    for value, text in ((5, '{"t":"int8","v":5}'), (0.5, '{"t":"float32","v":0.5}')):
+        assert to_json(value, DiscriminatedUnion[Int8, Float32, str]) == text.encode()
+        assert adapter.dump_json(value) == text.encode()
+        assert adapter.validate_json(text) == value
 
 
 def test_pydantic_reads_and_writes_classes():
@@ -616,6 +635,13 @@ def test_pydantic_reads_and_writes_classes():
             Holder("ann", party), Money(1.0, Currency.USD), 5, 0.25, ("a",), Side.SELL
         ),
         Address("London", ("1 High St",)),
+        # With a DiscriminatedUnion, which pydantic-addons tells pydantic to write as this does: of a class, of
+        # an int, and of classes which are Shared, one of them of a tag of its own
+        _order(),
+        Order(Customer("ann", Address("London")), 1.0, (), 7),
+        Dealt(party, (Fund("F", "L2", 1, "Ann"), party)),
+        Scheduled(dt.datetime(2026, 5, 6), tagged=dt.datetime(2026, 1, 1)),
+        Priced(Decimal("1.50"), Decimal("0.000001"), tagged=Decimal("8.25")),
     )
     for value in values:
         adapter = TypeAdapter(type(value))

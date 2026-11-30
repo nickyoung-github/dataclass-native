@@ -156,6 +156,7 @@ name = "dataclass-native"
 source = { editable = "." }
 dependencies = [
     { name = "jinja2" },
+    { name = "pydantic-addons" },
 ]
 
 [package.optional-dependencies]
@@ -192,6 +193,7 @@ requires-dist = [
     { name = "numpy", marker = "extra == 'numpy'", specifier = ">=2.5.5" },
     { name = "pyarrow", marker = "extra == 'arrow'", specifier = ">=26.0.1" },
     { name = "pydantic", marker = "extra == 'pydantic'", specifier = ">=2.8" },
+    { name = "pydantic-addons", specifier = ">=1.0.0" },
     { name = "tzdata", marker = "sys_platform == 'win32' and extra == 'arrow'", specifier = ">=2026.6" },
 ]
 provides-extras = ["numpy", "pydantic", "arrow"]
@@ -603,6 +605,15 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/8e/25/3ec212432a6031b65f043eaca9c820ddf87c0d0aa330023e64f79fcb5db6/pydantic-2.14.4.tar.gz", hash = "sha256:7c19f1d46f8accf55a4617a6116e1ade64840870f397b846a2c53fb9019414ba", size = 927354, upload-time = "2026-11-19T12:57:39.767Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/8a/8c/824a686c4ba815ddb0722f9e66272088bccd4e1ae1d2f7015375e4a4fc7f/pydantic-2.14.4-py3-none-any.whl", hash = "sha256:653a2ad9f6d8858529c77c72717d0ea991d6c6837fe683246b2f4b2bbfc3fadc", size = 494865, upload-time = "2026-11-19T12:57:37.688Z" },
+]
+
+[[package]]
+name = "pydantic-addons"
+version = "1.0.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/2e/d8/eac787f05aa13a9768b146a60fd0dda9e756e3a8387fcf11045a11e420c0/pydantic_addons-1.0.0.tar.gz", hash = "sha256:24f79d7260e3539afb90427ef8e340d57f654416e725ef95d5ccff1849709f50", size = 44092, upload-time = "2026-11-30T16:31:20.227Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b5/67/3b161b67fcc5311caeea176f6473cbaed6d248393652d5aae710cb750fc1/pydantic_addons-1.0.0-py3-none-any.whl", hash = "sha256:92d4af45053ca23014ad2200d2fa31bdccf4b7770aa485302ff0db5050585e5b", size = 8758, upload-time = "2026-11-30T16:31:19.211Z" },
 ]
 
 [[package]]

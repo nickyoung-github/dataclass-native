@@ -99,6 +99,10 @@ needs numpy: install `dataclass-native[numpy]`.
 A class may also be a pydantic dataclass (`pydantic.dataclasses.dataclass(frozen=True)`), to validate and convert
 what its objects are made from. pydantic's `BaseModel` is not supported, it does unfortunate things like setting `__dict__` directly on objects and has complicated (and rather ugly) code in `__setattr__` etc, which interferes with the descriptors. `BaseModel` and descriptors are generally unhappy bedfellows.
 
+`DiscriminatedUnion` and `Shared` are those of [pydantic-addons](https://github.com/nickyoung-github/pydantic-addons),
+which is installed with this and has no dependencies of its own: so pydantic, where it is used, writes and reads a
+`DiscriminatedUnion` as this does.
+
 ### Frozen or not
 
 A class may be frozen (`@dataclass(frozen=True)`) or not. Frozen is the better default: the differences are

@@ -9,6 +9,8 @@ from types import FunctionType
 from typing import Any, overload
 from weakref import WeakKeyDictionary
 
+from pydantic_addons import tagged
+
 from ._mode import Mode, _fix_mode
 
 
@@ -48,6 +50,9 @@ def native(cls: Any = None, /, *, tag: str | None = None) -> Any:
     def decorate(cls: type) -> type:
         _validate(cls)
         _registry[cls] = NativeInfo(tag=tag or f"{cls.__module__}.{cls.__qualname__}")
+        if tag:
+            # So that pydantic writes it by this too, in a DiscriminatedUnion
+            tagged(tag)(cls)
         _compare_arrays(cls)
         if (mode := _fix_mode()) is not Mode.PURE:
             _install_binding(cls, required=mode is Mode.STRICT)
