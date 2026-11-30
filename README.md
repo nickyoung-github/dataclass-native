@@ -375,7 +375,9 @@ from_json(Trade, data) == trade  # True
 In the format of [JSON_FORMAT.md](JSON_FORMAT.md), which pydantic's `TypeAdapter` of the same class reads, and
 writes what this reads. An object held by `Shared` fields is written wherever it is held, so is no longer shared
 when read back. As with msgpack, objects stored natively are written and read by C++, and plain ones by Python,
-character for character the same. In C++ of your own:
+character for character the same. With pydantic installed (`pip install dataclass-native[pydantic]`), plain ones
+are instead written and read by it: in the same format, and several times faster, as
+[Performance](#performance) has it. In C++ of your own:
 
 ```cpp
 #include "dataclass_native/json.hpp"
@@ -464,17 +466,18 @@ so a class with many defaults, as `Trade` has, costs less to make than its field
 What is gained is in what native code then does with the structs, without Python: as in serialising. An `Order`
 here is of two customers, each with two addresses: 15 values, in 7 objects. Arrow is of 10,000 of them.
 
-| Microseconds, for each `Order`, to | `pure` | C++ | Rust |
-|---|---:|---:|---:|
-| Write msgpack | 8.8 | 1.9 | 1.8 |
-| Read msgpack | 24.6 | 2.6 | 2.7 |
-| Write JSON | 10.9 | 2.3 | 2.0 |
-| Read JSON | 13.6 | 3.2 | 2.7 |
-| Write Arrow | 11.3 | 0.4 | 0.3 |
-| Read Arrow | 9.4 | 0.7 | 0.8 |
+| Microseconds, for each `Order`, to | `pure` | `pure`, with pydantic | C++ | Rust |
+|---|---:|---:|---:|---:|
+| Write msgpack | 8.8 | | 1.9 | 1.8 |
+| Read msgpack | 24.6 | | 2.6 | 2.7 |
+| Write JSON | 10.9 | 3.5 | 2.3 | 2.0 |
+| Read JSON | 13.6 | 3.6 | 3.2 | 2.7 |
+| Write Arrow | 11.3 | | 0.4 | 0.3 |
+| Read Arrow | 9.4 | | 0.7 | 0.8 |
 
 C++ and Rust write and read the structs themselves: Rust's Arrow with the feature `arrow` of its crate, without
-which Python does it, reading each field from the struct, which is slower than `pure`.
+which Python does it, reading each field from the struct, which is slower than `pure`. With pydantic installed,
+it writes and reads the JSON of plain dataclasses, in place of Python: which has no part in msgpack or Arrow.
 
 ## Examples
 

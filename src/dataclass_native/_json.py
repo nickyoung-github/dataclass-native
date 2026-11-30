@@ -1,6 +1,7 @@
 """
 JSON of @native objects, in the format of JSON_FORMAT.md: such that pydantic reads what this writes, and this reads
-what pydantic writes. In Python alone, in every mode.
+what pydantic writes. In Python alone, in every mode: but that pydantic, where it is installed, writes and reads
+what is held in Python, as _pydantic says.
 """
 
 import base64
@@ -92,6 +93,12 @@ def to_json(value: Any, tp: Any = None) -> bytes:
         from ._runtime import native_object
 
         return native_object(value).__json__()
+    if by_pydantic := _by_pydantic(cls if tp is None else tp):
+        try:
+            return by_pydantic[0](value)
+        except Exception:  # noqa: BLE001, S110
+            # The Python says why, or writes what pydantic does not
+            pass
     return write(value, tp)
 
 
@@ -116,7 +123,30 @@ def from_json(tp: Any, data: str | bytes) -> Any:
                 data.encode() if isinstance(data, str) else bytes(data)
             ),
         )
+    if by_pydantic := _by_pydantic(tp):
+        try:
+            return by_pydantic[1](data)
+        except Exception:  # noqa: BLE001, S110
+            # The Python says why, or reads what pydantic does not
+            pass
     return read(tp, data)
+
+
+def _by_pydantic(tp: Any, /) -> Any:
+    """What writes and reads a type by pydantic, if it is installed and may: see _pydantic"""
+    global _by_pydantic
+    # Found when first asked, as pydantic is then imported
+    _by_pydantic = _pydantic_codec()
+    return _by_pydantic(tp)
+
+
+def _pydantic_codec() -> Callable[[Any], Any]:
+    try:
+        from ._pydantic import codec
+    except ImportError:
+        # It is not installed
+        return lambda tp: None
+    return codec
 
 
 def write(value: Any, tp: Any = None) -> bytes:

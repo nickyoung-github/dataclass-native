@@ -1,13 +1,17 @@
 """
 The JSON format of JSON_FORMAT.md, as written and read in Python, and as pydantic reads and writes it. Run in pure
-mode, and by test_bindings in strict and mixed modes.
+mode, and by test_bindings in strict and mixed modes: and again by test_json_in_python, as what is held in Python is
+here written and read by pydantic, which is installed where this is tested.
 """
 
 import datetime as dt
 import json
 import math
+import sys
+import warnings
 from collections.abc import Mapping
 from decimal import Decimal
+from types import MappingProxyType
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -35,8 +39,15 @@ from dataclass_native import (
     mode,
     to_json,
 )
+from dataclass_native import _json as codec
 from dataclass_native._json import read, write
 from dataclass_native.schema import SchemaError
+
+
+def _by_pydantic(tp: Any) -> bool:
+    """Whether pydantic writes and reads the type: which is then as JSON_FORMAT.md says of it"""
+    return codec._by_pydantic(tp) is not None
+
 
 UTC = dt.UTC
 PARIS = dt.timezone(dt.timedelta(hours=1))
@@ -120,7 +131,13 @@ VALUES: list[tuple[Any, Any, str]] = [
 @pytest.mark.parametrize(("tp", "value", "text"), VALUES)
 def test_values(tp, value, text):
     # As UTF-8
-    assert to_json(value, tp) == text.encode()
+    written = to_json(value, tp)
+    if tp in (float, dt.timedelta) and _by_pydantic(tp):
+        # A float as its version writes one, and a timedelta of a year or more with its years
+        assert read(tp, written) == value
+    else:
+        assert written == text.encode()
+    assert write(value, tp) == text.encode()
     result = from_json(tp, text)
     assert result == value and type(result) is type(value)
     assert from_json(tp, text.encode()) == value
@@ -134,9 +151,12 @@ def _round_trip(value: Any) -> Any:
     assert result == value
     # What is written depends only on the value
     assert to_json(result) == data
-    # The implementation in Python, which that used may not be, writes and reads the same
-    assert write(value) == data
+    # The implementation in Python, which that used may not be, reads the same, and what it writes is read the same
     assert read(type(value), data) == value
+    assert from_json(type(value), write(value)) == value
+    if not _by_pydantic(type(value)):
+        # And it writes the same: as pydantic does but a float, and a timedelta of a year or more
+        assert write(value) == data
     return result
 
 
@@ -352,12 +372,23 @@ def test_invalid_data(tp, text):
         from_json(tp, text)
 
 
+# A key twice
+TWICE = '{"a": 1, "a": 2}'
+
+
 @pytest.mark.parametrize(
-    "text", ["", "{", "[1,]", "NaN", "[Infinity]", '{"a": 1, "a": 2}', "1 2", "'a'"]
+    "text", ["", "{", "[1,]", "NaN", "[Infinity]", TWICE, "1 2", "'a'"]
 )
 def test_data_which_is_not_json(text):
+    tp = Mapping[str, int]
     with pytest.raises(ValueError, match="The data is not JSON: "):
-        from_json(Mapping[str, int], text)
+        read(tp, text)
+    if text == TWICE and _by_pydantic(tp):
+        # Of which pydantic reads the last
+        assert from_json(tp, text) == {"a": 2}
+    else:
+        with pytest.raises(ValueError, match="The data is not JSON: "):
+            from_json(tp, text)
 
 
 @pytest.mark.parametrize(
@@ -382,11 +413,121 @@ def test_data_which_is_not_json(text):
         # Which would be read as the string it is written as
         (float | str, math.nan),
         (Money, Party("Acme", "LEI1", 3)),
+        # Which pydantic would write: as null, or as what it takes them for
+        (str, None),
+        (float, None),
+        (bool, None),
+        (dt.date, None),
+        (dt.timedelta, None),
+        (UUID, None),
+        (Side, None),
+        (int | str, None),
+        (tuple[str, ...], ("a", None)),
+        (tuple[float, ...], None),
+        (frozenset[str], frozenset({None})),
+        (Mapping[str, str], {"a": None}),
+        (Mapping[str, Money], {"a": None}),
+        (float, True),
+        (float, Decimal("1.5")),
+        (float, np.float64(1.5)),
+        (tuple[float, ...], (1.5, False)),
+        (bool, 1),
+        (str, Level.HIGH),
+        (dt.date, dt.datetime(2026, 1, 2)),
+        (tuple[int, str], (1, "a", 2)),
+        (int | str, 1.5),
+        (DiscriminatedUnion[str, bytes], 1),
     ],
 )
 def test_invalid_values(tp, value):
-    with pytest.raises(TypeError, match="cannot be "):
-        to_json(value, tp)
+    with warnings.catch_warnings(record=True) as warned:
+        warnings.simplefilter("always")
+        with pytest.raises(TypeError, match="cannot be "):
+            to_json(value, tp)
+    # As pydantic does, of a value which it wrote as whatever it is
+    assert not warned
+
+
+def test_values_which_are_not_of_the_type_exactly():
+    # An int is written as the float it is: and as an int, where it may be either
+    assert to_json(1, float) == to_json(1, float | str) == b"1.0"
+    assert to_json((1, 2.5), tuple[float, ...]) == b"[1.0,2.5]"
+    assert to_json(1, float | int) == b"1" and to_json(1.0, float | int) == b"1.0"
+    # An enum's member may be given as its value, and a mapping be of any kind
+    assert to_json(2, Currency) == b"2"
+    assert to_json(MappingProxyType({"b": 1, "a": 2}), Mapping[str, int]) == (
+        b'{"a":2,"b":1}'
+    )
+    # A datetime is written in UTC, and read as in it, whatever its offset
+    there = dt.datetime(2026, 1, 2, 3, 4, 5, tzinfo=PARIS)
+    assert to_json((there,), tuple[dt.datetime, ...]) == b'["2026-01-02T02:04:05Z"]'
+    read_ = from_json(dt.datetime, '"2026-01-02T03:04:05+01:00"')
+    assert read_ == there and read_.tzinfo is UTC
+
+
+def test_pydantic_need_not_be_installed(monkeypatch):
+    # As an import of it then fails
+    monkeypatch.setitem(sys.modules, "dataclass_native._pydantic", None)
+    monkeypatch.setattr(codec, "_by_pydantic", codec._pydantic_codec())
+    assert not _by_pydantic(int)
+    assert to_json((1, 2), tuple[int, ...]) == b"[1,2]"
+    assert from_json(tuple[int, ...], "[1,2]") == (1, 2)
+
+
+def test_pydantic_writes_and_reads_what_is_held_in_python(make_module):
+    """Where it may: which test_json_in_python has it not, so each of these is also of the Python alone"""
+    from dataclass_native._pydantic import codec as by_pydantic
+
+    # A type of no class, in any mode
+    assert by_pydantic(tuple[int, ...]) and by_pydantic(Mapping[str, float] | None)
+    # Not what cannot be written, which the Python says: nor a type which has no hash, if any is given
+    assert by_pydantic(Trade) is None and by_pydantic([int]) is None
+    if mode() is not Mode.PURE:
+        return
+    # A class held in Python, but one which validates what it is made from
+    assert by_pydantic(Order) and by_pydantic(Everything)
+    assert by_pydantic(Account) is None and by_pydantic(tuple[Holder, ...]) is None
+
+    module = make_module("""
+        from dataclasses import dataclass, field
+        from dataclass_native import native
+        from schemas.mutable import Address
+
+        @native
+        @dataclass
+        class Counted:
+            name: str
+            tags: tuple[str, ...] = field(default_factory=tuple)
+            where: Address = Address("London")
+
+            def __post_init__(self):
+                self.made = True
+
+        @native
+        @dataclass(frozen=True)
+        class Sized:
+            name: str
+            size: int = field(default=3, init=False)
+
+        class Flat(Address):
+            pass
+    """)
+    # One is made as Python makes it: with its defaults, and what it does once made
+    counted = from_json(module.Counted, '{"name": "a", "other": 1}')
+    assert counted == module.Counted("a") and counted.made and counted.tags == ()
+    assert counted.where is module.Counted.where
+    # Which pydantic does not, of a class with a field that it is not made from
+    assert by_pydantic(module.Counted) and by_pydantic(module.Sized) is None
+    sized = module.Sized("a")
+    assert from_json(module.Sized, to_json(sized)[:11] + b"}") == sized
+    # A subclass is another class
+    for value, tp in (
+        (module.Flat("x"), Address),
+        (Customer("ann", module.Flat("x")), Customer),
+        (module.Counted("a", where=module.Flat("x")), None),
+    ):
+        with pytest.raises(TypeError, match="cannot be "):
+            to_json(value, tp)
 
 
 @pytest.mark.parametrize(
@@ -553,12 +694,10 @@ def test_every_scalar():
         "10",
     ]
     assert made["by_currency"] == {"1": "buy", "3": "sell"} and made["currency"] == 3
-    # As Python writes a float
-    assert (
-        to_json(value).count(b'[1.0,"Infinity",-0.0,5e-324,1.2345678901234568e+17,')
-        == 1
-    )
-    assert b"1000000000000000.0,1e+16,0.0001,1e-05]" in to_json(value)
+    # As Python writes a float: but by pydantic, which writes one as its version does
+    written = write(value) if _by_pydantic(Everything) else to_json(value)
+    assert written.count(b'[1.0,"Infinity",-0.0,5e-324,1.2345678901234568e+17,') == 1
+    assert b"1000000000000000.0,1e+16,0.0001,1e-05]" in written
     _round_trip(value)
     _round_trip(Everything())
     for either in (dt.datetime(2026, 1, 2, tzinfo=UTC), 2.5, math.inf, None):
@@ -850,6 +989,10 @@ FRAGMENTS: dict[str, list[str]] = {
 }
 
 
+# Those of by_text with a key twice
+KEY_TWICE = ('{"a": "b", "a": "c"}', '{"\\u0061": "b", "a": "c"}')
+
+
 def _outcome(reading: Any, text: str | bytes) -> bytes | None:
     """What was read, as it is written: or None if it was not read"""
     try:
@@ -864,6 +1007,11 @@ def _outcome(reading: Any, text: str | bytes) -> bytes | None:
 def test_both_read_the_same(name, fragment):
     # Within what is ignored, and of any spacing
     text = f' {{"other": [{{"a": null}}, 1e5], "{name}" :\n{fragment} }}'
+    if fragment in KEY_TWICE and _by_pydantic(Everything):
+        # Which the Python does not read: of which pydantic reads the last
+        assert from_json(Everything, text).by_text == {"a": "c"}
+        assert _outcome(read, text) is None
+        return
     # The implementation in Python, which that used may not be, reads the same or neither does
     assert _outcome(from_json, text) == _outcome(read, text)
     assert _outcome(from_json, text.encode()) == _outcome(read, text)

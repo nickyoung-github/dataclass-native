@@ -32,6 +32,10 @@ dataclass-native = "dataclass_native.cli:main"
 numpy = [
     "numpy>=2.5.5",
 ]
+# By which the JSON of what is held in Python, as all is in pure mode, is written and read several times faster
+pydantic = [
+    "pydantic>=2.8",
+]
 # tzdata as, on Windows, pyarrow needs it to give a datetime its timezone, UTC
 arrow = [
     "pyarrow>=26.0.1",

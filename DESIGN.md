@@ -472,6 +472,26 @@ what an object is made from, before the native class checks it.
    written to. To come: lists.
 7. JSON. The aim is that pydantic's `TypeAdapter` reads what this writes, and this reads what it writes: not that
    the two write the same. **Done**, in Python and in C++, as [JSON_FORMAT.md](JSON_FORMAT.md) has it.
+
+   **Done:** what Python holds itself, as it does every object in `pure` mode, is written and read by
+   pydantic-core where pydantic is installed, which is not a dependency: some three times faster for a class,
+   and up to ten for a value. It is given a schema made from the description of the type, one to write by and
+   one to read by, so the format is this one's, not that of a `TypeAdapter`:
+   - pydantic does not validate what it writes: it would write `None` as `null` in any field, and a value of
+     another type as whatever that is, with at most a warning. So each value is first checked to be of its
+     type, by a function which pydantic calls: of a tuple, for all of its elements at once where their types
+     alone say. A union of pydantic's writes what none of its members does as whatever it is, so a
+     discriminated union is not written as one, and a plain union has a last member which takes such a value
+     and has what was written discarded.
+   - What pydantic has no equal of, or writes otherwise, is written and read by the Python codec's own
+     functions, within what pydantic does: a `Decimal`, `bytes`, a `Float32`, an array, a key which is not a
+     string, a timedelta which is read, and a plain union of a float and what is written as an integer.
+   - If pydantic refuses a value or data, the Python codec is then given it: which says why, as before, or
+     writes or reads what pydantic could not. So the Python codec is still the reference, and what is
+     refused is the same, but for what [JSON_FORMAT.md](JSON_FORMAT.md) says pydantic reads otherwise.
+   - A class is made by pydantic as dataclasses make it, with its defaults and its `__post_init__`. One which
+     is bound to a native class, or which validates, or has a field it is not made from, is left to the
+     Python codec, as is a type which holds one.
 8. More types, each in every layer: the schema, C++, msgpack and Arrow. To revisit:
    - **Done:** `Decimal`, as Arrow's `decimal128`, its scale declared on the field. To come, if wanted: more than
      18 digits, and the digits pydantic's `max_digits` gives as the precision of the Arrow column.

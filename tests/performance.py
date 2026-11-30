@@ -68,11 +68,15 @@ packed, text, tables = to_msgpack(order), to_json(order), to_arrow(orders)
 """
 
 
-def _measure(root: str, python_descriptors: bool) -> dict[str, float]:
+def _measure(root: str, how: str) -> dict[str, float]:
     """The seconds each takes, in this process: which has the mode it was started with"""
     # Before this directory, whose schemas have no extensions
     sys.path.insert(0, root)
-    if python_descriptors:
+    if how == "alone":
+        # As where pydantic is not installed, which else writes and reads the JSON of what is held in Python
+        codec = import_module("dataclass_native._json")
+        codec._by_pydantic = lambda tp: None  # pyright: ignore[reportAttributeAccessIssue]
+    if how == "descriptors":
         # As an extension built before it had its own: so before any class is bound to it
         for module in ("common", "trades", "mutable", "arrays"):
             try:
@@ -120,8 +124,9 @@ def _rust() -> Path:
     return root
 
 
-def _row(label: str, times: list[float], unit: float, places: int) -> str:
-    return f"| {label} | " + " | ".join(f"{t / unit:,.{places}f}" for t in times) + " |"
+def _row(label: str, times: list[float | None], unit: float, places: int) -> str:
+    cells = ("" if t is None else f"{t / unit:,.{places}f}" for t in times)
+    return f"| {label} | " + " | ".join(cells) + " |"
 
 
 def main():
@@ -130,16 +135,17 @@ def main():
     # Each in a process of its own, as a process has one mode
     rust = _rust()
     configurations = {
-        "`pure`": (Mode.PURE, TESTS, ""),
+        "`pure`": (Mode.PURE, TESTS, "alone"),
+        "`pure`, with pydantic": (Mode.PURE, TESTS, ""),
         "C++": (Mode.STRICT, BUILD / "src", ""),
         "Rust": (Mode.STRICT, rust, ""),
-        "C++, Python's descriptors": (Mode.STRICT, BUILD / "src", "python"),
-        "Rust, Python's descriptors": (Mode.STRICT, rust, "python"),
+        "C++, Python's descriptors": (Mode.STRICT, BUILD / "src", "descriptors"),
+        "Rust, Python's descriptors": (Mode.STRICT, rust, "descriptors"),
     }
     times = {}
-    for name, (mode, root, descriptors) in configurations.items():
+    for name, (mode, root, how) in configurations.items():
         result = subprocess.run(
-            [sys.executable, __file__, str(root), descriptors],
+            [sys.executable, __file__, str(root), how],
             env=os.environ | {ENV_VAR: mode},
             capture_output=True,
             text=True,
@@ -147,10 +153,12 @@ def main():
         )
         times[name] = json.loads(result.stdout)
 
-    print("| Nanoseconds to | " + " | ".join(times) + " |")
-    print("|---|" + "---:|" * len(times))
+    # Which pydantic has no part in
+    objects = {name: of for name, of in times.items() if "pydantic" not in name}
+    print("| Nanoseconds to | " + " | ".join(objects) + " |")
+    print("|---|" + "---:|" * len(objects))
     for label, statement in OBJECTS.items():
-        print(_row(label, [of[statement] for of in times.values()], 1e-9, 0))
+        print(_row(label, [of[statement] for of in objects.values()], 1e-9, 0))
 
     # Which the descriptors have no part in
     written = {name: of for name, of in times.items() if "descriptors" not in name}
@@ -159,11 +167,15 @@ def main():
     for name, (write, read) in WRITTEN.items():
         unit = 1e-6 * (ORDERS if name == "Arrow" else 1)
         for label, statement in ((f"Write {name}", write), (f"Read {name}", read)):
-            print(_row(label, [of[statement] for of in written.values()], unit, 1))
+            cells = [
+                None if "pydantic" in column and name != "JSON" else of[statement]
+                for column, of in written.items()
+            ]
+            print(_row(label, cells, unit, 1))
 
 
 if __name__ == "__main__":
     if len(sys.argv) > 1:
-        print(json.dumps(_measure(sys.argv[1], sys.argv[2] == "python")))
+        print(json.dumps(_measure(sys.argv[1], sys.argv[2])))
     else:
         main()
