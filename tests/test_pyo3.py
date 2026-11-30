@@ -9,7 +9,13 @@ from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
 import pytest
-from test_bindings import _AS_DESCRIBED, _DESCRIPTORS, _run
+from test_bindings import (
+    _AS_DESCRIBED,
+    _DESCRIPTORS,
+    _OTHER_DEFAULT,
+    _OWN_DEFAULT,
+    _run,
+)
 
 from dataclass_native import ENV_VAR, Mode, rust_dir
 from dataclass_native.backends import pyo3
@@ -311,3 +317,8 @@ def test_fields(built, before, types):
     )
     lines = _run(built, Mode.STRICT, script.format(before=before)).splitlines()
     assert lines == [types, *_AS_DESCRIBED]
+
+
+def test_default_other_than_the_extensions(built):
+    """Which is the class's own: as of C++"""
+    assert _run(built, Mode.STRICT, _OTHER_DEFAULT).split() == _OWN_DEFAULT

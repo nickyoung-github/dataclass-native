@@ -7,7 +7,7 @@ use pyo3::exceptions::{PyAttributeError, PyOverflowError, PyTypeError, PyValueEr
 use pyo3::prelude::*;
 use pyo3::types::{PyCFunction, PyDict, PyString, PyTuple, PyType};
 use pyo3::{ffi, intern, PyTraverseError, PyVisit};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// What a field is told by dataclass_native._runtime, of what it could not know: with which a value is made as
 /// Python is to have it, not as Python would convert it
@@ -82,6 +82,9 @@ trait Member: Send + Sync {
     /// From what the extension is given
     fn set(&self, handle: &Bound<'_, PyAny>, value: &Bound<'_, PyAny>) -> PyResult<()>;
 
+    /// Whether the field is still what it is of a struct newly made: its default
+    fn unset(&self, handle: &Bound<'_, PyAny>) -> PyResult<bool>;
+
     /// From what Python has, if it can be taken with what was told: giving whether it was
     fn take<'py>(&self, handle: &Bound<'py, PyAny>, value: &Bound<'py, PyAny>, told: &Told<'_, 'py>)
         -> PyResult<bool>;
@@ -91,9 +94,15 @@ trait Member: Send + Sync {
 struct OfFrozen<T, M> {
     read: fn(&T) -> &M,
     written: fn(&mut T) -> &mut M,
+    /// A struct newly made, which is made when first needed
+    fresh: OnceLock<T>,
 }
 
-impl<T: Frozen, M: Native + 'static> Member for OfFrozen<T, M> {
+impl<T: Frozen + Default, M: Native + PartialEq + 'static> Member for OfFrozen<T, M> {
+    fn unset(&self, handle: &Bound<'_, PyAny>) -> PyResult<bool> {
+        Ok((self.read)(&*T::unwrap(handle)?) == (self.read)(self.fresh.get_or_init(T::default)))
+    }
+
     fn get<'py>(&self, handle: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         (self.read)(&*T::unwrap(handle)?).to_native(handle.py())
     }
@@ -123,7 +132,11 @@ impl<T: Frozen, M: Native + 'static> Member for OfFrozen<T, M> {
 /// A field of a frozen struct which is itself one: read where it is, not copied
 struct Within<T, M>(OfFrozen<T, M>);
 
-impl<T: Frozen, M: Frozen + Native> Member for Within<T, M> {
+impl<T: Frozen + Default, M: Frozen + Native + PartialEq> Member for Within<T, M> {
+    fn unset(&self, handle: &Bound<'_, PyAny>) -> PyResult<bool> {
+        self.0.unset(handle)
+    }
+
     fn get<'py>(&self, handle: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         M::wrap(handle.py(), T::unwrap(handle)?.member(self.0.read))
     }
@@ -153,9 +166,14 @@ impl<T: Frozen, M: Frozen + Native> Member for Within<T, M> {
 struct OfChanging<T, M> {
     read: fn(&T) -> &M,
     written: fn(&mut T) -> &mut M,
+    fresh: OnceLock<T>,
 }
 
-impl<T: Changing + Send + Sync + 'static, M: Native + 'static> Member for OfChanging<T, M> {
+impl<T: Changing + Default + Send + Sync + 'static, M: Native + PartialEq + 'static> Member for OfChanging<T, M> {
+    fn unset(&self, handle: &Bound<'_, PyAny>) -> PyResult<bool> {
+        Ok((self.read)(&T::unwrap(handle)?.read()) == (self.read)(self.fresh.get_or_init(T::default)))
+    }
+
     fn get<'py>(&self, handle: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
         (self.read)(&T::unwrap(handle)?.read()).to_native(handle.py())
     }
@@ -210,33 +228,33 @@ impl<'py> Fields<'py> {
     }
 
     /// A field of a frozen struct, by what gives it of one
-    pub fn frozen<T: Frozen, M: Native + 'static>(
+    pub fn frozen<T: Frozen + Default, M: Native + PartialEq + 'static>(
         &self,
         name: &str,
         read: fn(&T) -> &M,
         written: fn(&mut T) -> &mut M,
     ) -> PyResult<()> {
-        self.add(name, OfFrozen { read, written })
+        self.add(name, OfFrozen { read, written, fresh: OnceLock::new() })
     }
 
     /// A field of a frozen struct which is itself a frozen struct
-    pub fn within<T: Frozen, M: Frozen + Native>(
+    pub fn within<T: Frozen + Default, M: Frozen + Native + PartialEq>(
         &self,
         name: &str,
         read: fn(&T) -> &M,
         written: fn(&mut T) -> &mut M,
     ) -> PyResult<()> {
-        self.add(name, Within(OfFrozen { read, written }))
+        self.add(name, Within(OfFrozen { read, written, fresh: OnceLock::new() }))
     }
 
     /// A field of a struct which is not frozen
-    pub fn changing<T: Changing + Send + Sync + 'static, M: Native + 'static>(
+    pub fn changing<T: Changing + Default + Send + Sync + 'static, M: Native + PartialEq + 'static>(
         &self,
         name: &str,
         read: fn(&T) -> &M,
         written: fn(&mut T) -> &mut M,
     ) -> PyResult<()> {
-        self.add(name, OfChanging { read, written })
+        self.add(name, OfChanging { read, written, fresh: OnceLock::new() })
     }
 }
 
@@ -249,6 +267,10 @@ struct Bound_ {
     members: Option<Py<PyTuple>>,
     wraps: Option<Py<PyType>>,
     direct: bool,
+    /// The field's default in Python, if a native object newly made already holds it: so that it need not be set
+    /// again. Told by what it is: or by what it equals, if it is made anew for each object
+    fresh: Option<Py<PyAny>>,
+    made: bool,
 }
 
 /// The descriptor of a field of a bound class: reads and sets the member of the native object of an instance
@@ -280,6 +302,9 @@ impl Field {
         direct: bool,
     ) -> PyResult<Field> {
         let default = fallback.getattr("default")?;
+        // What the runtime found a native object newly made to hold: nothing, of a runtime before it looked
+        let fresh = fallback.getattr("fresh").ok().filter(|fresh| !fresh.is(&missing));
+        let made = fallback.getattr("made").is_ok_and(|made| made.is_truthy().unwrap_or(false));
         Ok(Field {
             name: self.name.clone_ref(py),
             native: self.native.clone_ref(py),
@@ -293,6 +318,8 @@ impl Field {
                 members: members.map(Bound::unbind),
                 wraps: wraps.map(Bound::unbind),
                 direct,
+                made: made && fresh.is_some(),
+                fresh: fresh.map(Bound::unbind),
             }),
         })
     }
@@ -341,6 +368,14 @@ impl Field {
         };
 
         let of_native = handle.get_type().is(&self.native);
+        // The default, of a field which holds it still: as all of an object being made are, so there is nothing
+        // to set
+        if let Some(fresh) = bound.fresh.as_ref().map(|fresh| fresh.bind(py)).filter(|_| of_native) {
+            let equal = || value.get_type().is(&fresh.get_type()) && value.eq(fresh).unwrap_or(false);
+            if (value.is(fresh) || (bound.made && equal())) && self.member.unset(&handle).unwrap_or(false) {
+                return Ok(());
+            }
+        }
         let set = || -> PyResult<()> {
             let Some(to_native) = bound.to_native.as_ref() else {
                 return if of_native { self.member.set(&handle, value) } else { handle.setattr(&self.name, value) };
@@ -378,7 +413,7 @@ impl Field {
         visit.call(&self.native)?;
         if let Some(bound) = &self.bound {
             visit.call(&bound.fallback)?;
-            for held in [&bound.default, &bound.to_native, &bound.from_native].into_iter().flatten() {
+            for held in [&bound.default, &bound.to_native, &bound.from_native, &bound.fresh].into_iter().flatten() {
                 visit.call(held)?;
             }
             if let Some(members) = &bound.members {

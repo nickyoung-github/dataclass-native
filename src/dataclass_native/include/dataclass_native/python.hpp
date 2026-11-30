@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <concepts>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -604,6 +605,8 @@ namespace dataclass_native::python
     using Getter = PyObject* (*)(PyObject* handle, const FieldObject& field);
     // Sets a member, and gives whether it did: it does not what it cannot itself convert, which is left to say why
     using Setter = bool (*)(PyObject* handle, PyObject* value, const FieldObject& field);
+    // Whether a member is still what it is of a native object newly made: its default
+    using Unset = bool (*)(PyObject* handle);
 
     struct FieldObject
     {
@@ -627,6 +630,11 @@ namespace dataclass_native::python
         Setter set;
         // What the member is, of what is read or set without nanobind: else "other"
         const char* kind;
+        // The field's default in Python, if a native object newly made already holds it: so that it need not be
+        // set again. Compared by what it is: or by what it equals, if it is made anew for each object
+        PyObject* fresh;
+        bool made;
+        Unset unset;
     };
 
     inline PyObject* handle_key()
@@ -710,6 +718,22 @@ namespace dataclass_native::python
             return set ? 0 : -1;
         }
 
+        // The default, of a field which holds it still: as all of an object being made are, so there is nothing
+        // to set
+        if (field->fresh && field->unset && Py_TYPE(handle) == field->native)
+        {
+            bool is_default = value == field->fresh;
+            if (!is_default && field->made && Py_TYPE(value) == Py_TYPE(field->fresh))
+            {
+                const int equal = PyObject_RichCompareBool(value, field->fresh, Py_EQ);
+                if (equal < 0)
+                    PyErr_Clear();
+                is_default = equal == 1;
+            }
+            if (is_default && field->unset(handle))
+                return 0;
+        }
+
         if (field->set && Py_TYPE(handle) == field->native && field->set(handle, value, *field))
             return 0;
         PyObject* converted =
@@ -739,6 +763,7 @@ namespace dataclass_native::python
         Py_VISIT(field->from_native);
         Py_VISIT(field->members);
         Py_VISIT(field->wraps);
+        Py_VISIT(field->fresh);
         Py_VISIT(Py_TYPE(self));
         return 0;
     }
@@ -754,6 +779,7 @@ namespace dataclass_native::python
         Py_CLEAR(field->from_native);
         Py_CLEAR(field->members);
         Py_CLEAR(field->wraps);
+        Py_CLEAR(field->fresh);
         return 0;
     }
 
@@ -818,6 +844,9 @@ namespace dataclass_native::python
         field->get = get;
         field->set = set;
         field->kind = kind;
+        field->fresh = nullptr;
+        field->made = false;
+        field->unset = nullptr;
         PyObject_GC_Track(reinterpret_cast<PyObject*>(field));
         return reinterpret_cast<PyObject*>(field);
     }
@@ -856,6 +885,20 @@ namespace dataclass_native::python
             return nullptr;
         auto* field = reinterpret_cast<FieldObject*>(made);
         field->fallback = Py_NewRef(fallback);
+        field->unset = prototype->unset;
+        // What the runtime found a native object newly made to hold: nothing, of a runtime before it looked
+        if (PyObject* fresh = PyObject_GetAttrString(fallback, "fresh"); !fresh)
+            PyErr_Clear();
+        else if (fresh == missing)
+            Py_DECREF(fresh);
+        else
+        {
+            field->fresh = fresh;
+            PyObject* each = PyObject_GetAttrString(fallback, "made");
+            field->made = each && PyObject_IsTrue(each) == 1;
+            Py_XDECREF(each);
+            PyErr_Clear();
+        }
         // A default which is None is one: only what is missing is not
         PyObject* held = PyObject_GetAttrString(fallback, "default");
         field->fallback_default = held == missing ? (Py_XDECREF(held), nullptr) : held;
@@ -1288,6 +1331,14 @@ namespace dataclass_native::python
         return nanobind::steal(PyCFunction_New(&definition, nullptr));
     }
 
+    // Whether a member is what it is of a struct newly made
+    template <class T, std::size_t I>
+    bool unset(PyObject* handle)
+    {
+        static const T fresh{};
+        return member_of<T, I>(handle) == fresh.*std::get<I>(Reflect<T>::fields).member;
+    }
+
     // By name, the descriptor of each field of a struct: for dataclass_native._runtime to bind to its class
     template <class T>
     nanobind::dict fields()
@@ -1319,6 +1370,8 @@ namespace dataclass_native::python
                 field = field_new(key.ptr(), native, nullptr, nullptr, "other");
             if (!field)
                 throw nanobind::python_error();
+            if constexpr (std::equality_comparable<M>)
+                reinterpret_cast<FieldObject*>(field)->unset = &unset<T, I>;
             result[key] = nanobind::steal(field);
         };
         [&]<std::size_t... I>(std::index_sequence<I...>)
