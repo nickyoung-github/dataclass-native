@@ -215,9 +215,9 @@ modules may be anywhere in a crate.
 
 - The generated code uses the crate `dataclass_native`, which depends on nothing but for its features: pyo3
   for `python`, serde for `json` and arrow-rs for `arrow`. It is released to crates.io with the Python package,
-  at its version, as what is generated and the crate are of each other: the release is refused if the crate's
-  version is not the tag's. It is also in the Python package, where `dataclass-native rust-dir` prints, to
-  depend on by path.
+  at its version, as what is generated and the crate are of each other: which is the tag's, written to its
+  `Cargo.toml` when it is released. It is also in the Python package, where `dataclass-native rust-dir`
+  prints, to depend on by path.
 - Names are Python's: a struct's, its fields', an enum's and its members', so `Currency::USD`. One which is a
   keyword of Rust has `_` after it.
 - A struct has the defaults of its class, as its `Default`: a field which has none has that of its type, as in C++.

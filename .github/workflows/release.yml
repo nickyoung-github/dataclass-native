@@ -6,11 +6,11 @@ on:
 
 jobs:
   version:
-    # The crate is of the version of the tag, which the package is of: else neither is released
+    # The package and the crate are both of the tag's version: which is to be one a crate may have, else
+    # neither is released
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" src/dataclass_native/rust/Cargo.toml
+      - run: '[[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]'
 
   publish:
     needs: version
@@ -20,11 +20,11 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
-        with:
-          # setuptools-scm derives the version from the tags
-          fetch-depth: 0
       - uses: astral-sh/setup-uv@v6
-      - run: uv build
+      # The crate within the package is of the tag's version. As that changes a file, the version is given
+      # to setuptools-scm, which would otherwise derive one of a changed tree
+      - run: sed -i "s/^version = .*/version = \"${GITHUB_REF_NAME#v}\"/" src/dataclass_native/rust/Cargo.toml
+      - run: SETUPTOOLS_SCM_PRETEND_VERSION="${GITHUB_REF_NAME#v}" uv build
       - uses: pypa/gh-action-pypi-publish@release/v1
 
   crate:
@@ -33,6 +33,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: cargo publish --manifest-path src/dataclass_native/rust/Cargo.toml
+      - run: sed -i "s/^version = .*/version = \"${GITHUB_REF_NAME#v}\"/" src/dataclass_native/rust/Cargo.toml
+      - run: cargo publish --allow-dirty --manifest-path src/dataclass_native/rust/Cargo.toml
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
