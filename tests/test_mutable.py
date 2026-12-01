@@ -2,6 +2,7 @@
 dataclass does, a bound class does"""
 
 import copy
+import gc
 import pickle
 from dataclasses import FrozenInstanceError, replace
 from typing import Any
@@ -35,6 +36,35 @@ LONDON, PARIS = Address("London", ("1 High St",)), Address("Paris")
 
 def _customer(name: str = "ann") -> Customer:
     return Customer(name, LONDON, 30, ("a",), (PARIS,))
+
+
+def test_objects_held_by_reference_live_as_long_as_what_holds_them():
+    def marked(name: str) -> Customer:
+        """Whose object holds what no field does: so is lost with the object"""
+        customer = _customer(name)
+        vars(customer)["mark"] = name
+        return customer
+
+    def mark(customer: Any) -> str | None:
+        gc.collect()
+        return vars(customer).get("mark")
+
+    order = Order(marked("a"), others=(marked("b"),), either=marked("c"))
+    assert (mark(order.customer), mark(order.others[0]), mark(order.either)) == (
+        "a",
+        "b",
+        "c",
+    )
+    # Within what is held by value
+    basket = Basket((order,), marked("d"))
+    del order
+    assert (mark(basket.orders[0].customer), mark(basket.owner)) == ("a", "d")
+    # What is set is kept, in place of what was
+    basket.owner = marked("e")
+    assert mark(basket.owner) == "e"
+    node = Node("a", Node("b"))
+    vars(node.next)["mark"] = "b"
+    assert mark(node.next) == "b"
 
 
 def test_schema():

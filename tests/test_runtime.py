@@ -5,6 +5,7 @@ with the schemas bound to their extensions: so most of these tests show that the
 
 import copy
 import datetime as dt
+import gc
 import pickle
 from dataclasses import FrozenInstanceError, asdict, dataclass, fields, replace
 from typing import Any
@@ -19,7 +20,14 @@ from schemas.trades import Bond, Cash, Trade
 from schemas.tree import Expr, Leaf, Node, Wrapper
 from schemas.validated import Account, Holder
 
-from dataclass_native import Mode, NativeBindingError, mode, native
+from dataclass_native import (
+    Mode,
+    NativeBindingError,
+    from_msgpack,
+    mode,
+    native,
+    to_msgpack,
+)
 
 BOUND = mode() is not Mode.PURE
 bound_only = pytest.mark.skipif(not BOUND, reason="Plain dataclasses in pure mode")
@@ -200,6 +208,52 @@ def test_shared_values_are_the_objects_given():
     assert trade.broker is PARTY
     assert trade.parties[0] is PARTY and trade.parties[1] is PARTY
     assert replace(trade, id=2).broker is PARTY
+
+
+def _marked(name: str) -> Party:
+    """A party whose object holds what no field does: so is lost with the object"""
+    party = Party(name)
+    vars(party)["mark"] = name
+    return party
+
+
+def _mark(party: Party | None) -> str | None:
+    gc.collect()
+    return vars(party).get("mark")
+
+
+def test_shared_objects_live_as_long_as_what_holds_them():
+    trade = _trade(
+        counterparty=_marked("c"), broker=_marked("b"), parties=(_marked("p"),)
+    )
+    marks = _mark(trade.counterparty), _mark(trade.broker), _mark(trade.parties[0])
+    assert marks == ("c", "b", "p")
+
+    # As long as what is made of it, too
+    replaced = replace(trade, id=2)
+    del trade
+    assert _mark(replaced.broker) == "b"
+    assert _mark(copy.copy(replaced).parties[0]) == "p"
+
+    # Within what is held by value: and of what pydantic makes, which sets no field
+    account = Account(Holder("h", _marked("h")), MONEY)
+    assert _mark(account.holder.party) == "h"
+    party = _marked("v")
+    holder = TypeAdapter(Holder).validate_python({"name": "h", "party": party})
+    del party
+    assert _mark(holder.party) == "v"
+    assert _mark(holder.party) == "v"
+
+
+def test_shared_objects_first_read_live_as_long_as_what_holds_them():
+    # Made of no objects: so it is those first read which are kept
+    given = _trade(broker=Party("b"), parties=(Party("p"),))
+    trade = from_msgpack(Trade, to_msgpack(given))
+    vars(trade.counterparty)["mark"] = "c"
+    vars(trade.broker)["mark"] = "b"
+    vars(trade.parties[0])["mark"] = "p"
+    marks = _mark(trade.counterparty), _mark(trade.broker), _mark(trade.parties[0])
+    assert marks == ("c", "b", "p")
 
 
 def test_recursive_types():
