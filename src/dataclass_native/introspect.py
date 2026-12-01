@@ -326,13 +326,9 @@ class _Builder:
             _check_top_level(tp)
             self.__use_module(tp.__module__)
             mutable = not tp.__dataclass_params__.frozen  # pyright: ignore[reportAttributeAccessIssue]
-            if shared and mutable:
-                raise SchemaError(
-                    f"{where}: Shared applies only to frozen classes: {tp.__qualname__} is not, so is held by "
-                    "reference as it is"
-                )
             ref = s.StructRef(tp.__module__, tp.__name__, tp, mutable)
-            return s.Shared(ref) if shared else ref
+            # One which is not frozen is held by reference as it is, so Shared says nothing more of it
+            return s.Shared(ref) if shared and not mutable else ref
 
         if shared:
             raise SchemaError(

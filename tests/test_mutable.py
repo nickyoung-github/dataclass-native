@@ -12,6 +12,7 @@ import pytest
 from schemas.mutable import Address, Basket, Checked, Customer, Node, Order, Path
 
 from dataclass_native import (
+    DiscriminatedUnion,
     Mode,
     Shared,
     from_arrow,
@@ -26,7 +27,7 @@ from dataclass_native._arrow import write as write_arrow
 from dataclass_native._msgpack import unpack
 from dataclass_native._wire import read, write
 from dataclass_native.introspect import describe, resolve
-from dataclass_native.schema import SchemaError, schema_hash
+from dataclass_native.schema import schema_hash
 
 BOUND = mode() is not Mode.PURE
 LONDON, PARIS = Address("London", ("1 High St",)), Address("Paris")
@@ -49,10 +50,13 @@ def test_schema():
     assert node.fields[1].type == s.Optional(node.ref) and node.ref.mutable
     # Which code generated for it depends on
     assert schema_hash(customer) != schema_hash(replace(customer, mutable=False))
-    with pytest.raises(SchemaError, match="x: Shared applies only to frozen classes"):
-        resolve(Shared[Customer], "x")
-    assert resolve(Shared[Address], "x") == s.Shared(
-        s.StructRef(Address.__module__, "Address", Address)
+    shared = s.Shared(s.StructRef(Address.__module__, "Address", Address))
+    assert resolve(Shared[Address], "x") == shared
+    # One which is not frozen is held by reference as it is, so Shared says nothing more of it
+    assert resolve(Shared[Customer], "x") == held == resolve(Customer, "x")
+    assert resolve(Shared[Customer] | None, "x") == s.Optional(held)
+    assert resolve(Shared[DiscriminatedUnion[Address, Customer]], "x") == s.Union(
+        (shared, held), discriminated=True
     )
 
 

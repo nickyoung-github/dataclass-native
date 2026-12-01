@@ -133,7 +133,10 @@ it is wrong, not missing.
 - `Shared` applies to each member of a union: `Shared[A | B]` is `Shared[A] | Shared[B]`. What is shared is a
   particular `A`, which another `Shared[A]` field may also hold.
 - `Shared` applies only to `@native` classes (and unions or optionals of them).
-- Because only a frozen class may be `Shared`, a graph of shared objects alone can have no cycles: an immutable
+- `Shared` says nothing more of a class which is not frozen: that is held by reference as it is, and is still
+  written wherever it is held. So what is annotated for another's purposes, as pypersistable's `Reference` is, may
+  be of either kind.
+- Because only a frozen class is held as a `Shared`, a graph of shared objects alone can have no cycles: an immutable
   object can't be changed after it is built to point back at its parent. An object which is not frozen may be set
   to hold itself: see Limitations.
 - When serialised, `Shared` means "write separately, and refer to it" (see below).
