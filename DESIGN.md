@@ -393,6 +393,11 @@ This is all that the Python runtime asks of an extension, whatever it is written
 - `cls._from_native(handle)` wraps a native object without copying. `@native_function` is the way to call C++.
 - A weak map from a shared handle to its Python object means a `Shared` field gives back the object it was given:
   `trade.counterparty is party`.
+- An instance keeps, in its `__dict__`, what it was given for each field which holds anything by reference: a
+  `Shared`, an object which is not frozen, or a class held by value which holds either. So those Python objects live
+  as long as it does, as those a plain dataclass holds do, and with them whatever else they hold which is no field.
+  What was made of no objects, as by `from_json`, keeps those first read. A frozen class's field which is a struct
+  gives what is kept: the rest are read from the native object, whose handles find the objects kept.
 - An instance without a handle keeps its fields in its `__dict__`, which the descriptors then use. That is an
   instance of an unbound subclass of a bound class, in `mixed` mode.
 

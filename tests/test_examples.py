@@ -54,7 +54,8 @@ def test_quickstart(tmp_path):
     lines = _demo("quickstart", tmp_path)
     assert lines[Mode.STRICT] == lines[Mode.MIXED]
     assert lines[Mode.STRICT][1:] == [
-        "Stored in: ['__native__']",
+        # And the customer given, which it keeps as it is held by reference
+        "Stored in: ['__native__', 'customer']",
         "The customer is shared, not copied: True",
         "Shipped: Status.SHIPPED",
         "Rejected: Line.quantity cannot be 'two'",

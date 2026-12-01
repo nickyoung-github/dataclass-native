@@ -70,6 +70,10 @@ class _Binding:
         """What gives the extension's own __new__ for the class, if it has one"""
         self.plain: set[str] = set()
         """The fields whose values are no more than what they equal: so not what is held by reference, nor an array"""
+        self.kept: set[str] = set()
+        """The fields which hold, however deeply, what is held by reference: whose objects an instance keeps"""
+        self.given: set[str] = set()
+        """Those of them which give what is kept: the structs of a frozen class, which are not then read natively"""
 
 
 _lock = RLock()
@@ -79,7 +83,8 @@ _enums: dict[type[Enum], type] = {}
 # Being bound: installed together, as they may refer to each other
 _pending: list[_Binding] = []
 # The Python objects of the handles which have been shared, so that a Shared field gives the object it was given.
-# By the handle, which is hashed as what it holds is: so one made anew for the same native object finds it
+# By the handle, which is hashed as what it holds is: so one made anew for the same native object finds it. Held
+# weakly: it is what holds such a field which keeps them (see _Kept)
 _shared: WeakValueDictionary[Any, Any] = WeakValueDictionary()
 
 _REMEDY = (
@@ -219,6 +224,12 @@ def _binding(cls: type) -> _Binding:
         binding.fields[f.name] = _to_native(f.type), _from_native(f.type)
         if not any(_by_reference(t) or isinstance(t, s.Array) for t in walk(f.type)):
             binding.plain.add(f.name)
+        if _refers(f.type, frozenset()):
+            binding.kept.add(f.name)
+            inner = f.type.inner if isinstance(f.type, s.Optional) else f.type
+            members = inner.members if isinstance(inner, s.Union) else (inner,)
+            if not struct.mutable and all(map(_struct_class, members)):
+                binding.given.add(f.name)
         if f.name in descriptors:
             inner = f.type.inner if isinstance(f.type, s.Optional) else f.type
             # What it is told, to read and set without Python: the members of an enum, the class of a struct which
@@ -316,6 +327,22 @@ def _error(value: Any, expected: str) -> TypeError:
 def _by_reference(t: s.Type) -> bool:
     """Whether a struct is held by reference, so that reading it gives the object it was given: if Shared or mutable"""
     return isinstance(t, s.Shared) or (isinstance(t, s.StructRef) and t.mutable)
+
+
+def _refers(t: s.Type, within: frozenset[type]) -> bool:
+    """
+    Whether a value of a type holds a struct by reference: itself, or in a struct which it holds by value, other than
+    those it is within
+    """
+    for inner in walk(t):
+        if _by_reference(inner):
+            return True
+        if isinstance(inner, s.StructRef) and inner.cls not in within:
+            struct = describe(inner.cls)
+            assert isinstance(struct, s.Struct)
+            if any(_refers(f.type, within | {inner.cls}) for f in struct.fields):
+                return True
+    return False
 
 
 def _to_native(t: s.Type) -> _Converter:
@@ -594,6 +621,48 @@ class _Field:
             attributes[self.name] = value
 
 
+class _Kept:
+    """
+    A field which holds, however deeply, what is held by reference: of which a native object holds only the native
+    objects. So the instance keeps, in its __dict__, the value the field was given, or was first read as: the Python
+    objects then live as long as it does, as those a plain dataclass holds do, and with them whatever else they hold.
+    What the field gives is still read from the native object, whose shared handles find them: but for a struct of a
+    frozen class, which is given as it is kept, since it is then what the native object holds
+    """
+
+    __slots__ = ("field", "get", "given", "name", "set")
+
+    def __init__(self, name: str, field: Any, given: bool):
+        self.name = name
+        self.field = field
+        """The descriptor of the field: whose attributes are also this one's"""
+        self.get = field.__get__
+        self.set = field.__set__
+        self.given = given
+        """Whether the field gives what is kept"""
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.field, name)
+
+    def __get__(self, obj: Any, owner: type | None = None) -> Any:
+        if obj is None:
+            return self.get(obj, owner)
+        attributes = obj.__dict__
+        # Not of an instance made by pydantic, until its native object has taken what it was made of
+        if self.given and HANDLE in attributes:
+            try:
+                return attributes[self.name]
+            except KeyError:
+                pass
+        value = self.get(obj, owner)
+        attributes.setdefault(self.name, value)
+        return value
+
+    def __set__(self, obj: Any, value: Any):
+        self.set(obj, value)
+        obj.__dict__[self.name] = value
+
+
 def _set(handle: Any, obj: Any, name: str, value: Any, to_native: _Converter):
     try:
         setattr(handle, name, to_native(value) if to_native else value)
@@ -619,7 +688,8 @@ def _adopt(obj: Any) -> Any:
     for name, (to_native, _) in binding.fields.items():
         if name in attributes:
             _set(handle, obj, name, attributes[name], to_native)
-    for name in binding.fields:
+    # But for what it keeps (see _Kept)
+    for name in binding.fields.keys() - binding.kept:
         attributes.pop(name, None)
     attributes[HANDLE] = handle
     return handle
@@ -674,6 +744,8 @@ def _install(binding: _Binding):
             # Which does as it does, without Python: and reads an enum's member itself, if told them
             descriptor, *told = binding.descriptors[f.name]
             field = descriptor.bound(field, MISSING, *told)
+        if f.name in binding.kept:
+            field = _Kept(f.name, field, f.name in binding.given)
         setattr(cls, f.name, field)
     if binding.maker is not None:
         # In place of that of @native, which it calls for a subclass
