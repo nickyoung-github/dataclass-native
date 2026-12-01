@@ -88,6 +88,10 @@ it is wrong, not missing.
 | (recursion) | `Indirect` | `dataclass_native::Indirect<A>` | `dataclass_native::Indirect<A>` (a `Box<A>`, or empty) |
 
 - `list`, `dict` and `set` are rejected, with a suggested immutable alternative.
+- A field's type which is not supported is rejected as its class is defined, by `@native`, in every mode: so where
+  the mistake is, not where the class is first used. One naming a class which is not yet defined cannot be told
+  then, so is rejected when the schema is built: for code generation, or when a class is first bound, described or
+  serialised.
 - Set elements and Mapping keys must be scalars or enums.
 - `NewType` and `type X = ...` aliases resolve to their underlying type. `Any`, `object`, `Literal`, `Flag` enums
   and generics are rejected.

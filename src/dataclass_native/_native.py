@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, fields, is_dataclass
 from functools import wraps
 from types import FunctionType
-from typing import Any, overload
+from typing import Any, get_type_hints, overload
 from weakref import WeakKeyDictionary
 
 from pydantic_addons import tagged
@@ -39,7 +39,9 @@ def native(cls: Any = None, /, *, tag: str | None = None) -> Any:
     """
     Marks a frozen dataclass as part of the schema, for which native code is generated.
 
-    Apply above @dataclass. The class's fields are stored in its native equivalent. If that is not available, strict
+    Apply above @dataclass. Raises SchemaError if a field's type is not supported, in every mode: but for one naming
+    what is not yet defined, which is checked when the schema is built. The class's fields are stored in its native
+    equivalent. If that is not available, strict
     mode (the default) raises when the class is instantiated, and mixed mode leaves it a plain dataclass. In pure mode
     (DATACLASS_NATIVE_MODE=pure), the class is returned unchanged.
 
@@ -49,11 +51,12 @@ def native(cls: Any = None, /, *, tag: str | None = None) -> Any:
 
     def decorate(cls: type) -> type:
         _validate(cls)
+        types = _types(cls)
         _registry[cls] = NativeInfo(tag=tag or f"{cls.__module__}.{cls.__qualname__}")
         if tag:
             # So that pydantic writes it by this too, in a DiscriminatedUnion
             tagged(tag)(cls)
-        _compare_arrays(cls)
+        _compare_arrays(cls, types)
         if (mode := _fix_mode()) is not Mode.PURE:
             _install_binding(cls, required=mode is Mode.STRICT)
         return cls
@@ -144,37 +147,52 @@ def _validate(cls: Any):
         raise TypeError(f"{cls.__qualname__}: generic dataclasses are not supported")
 
 
-def _compare_arrays(cls: Any):
+def _types(cls: Any) -> dict[str, Any]:
+    """
+    The schema type of each field whose type can be told as the class is defined, raising SchemaError for one which
+    is not supported. A field naming what is not yet defined has none: it is checked when the schema is built
+    """
+    # Here, as introspect imports this module
+    from .introspect import resolve
+
+    types = {}
+    for f in fields(cls):
+        # Each alone, as others may name classes which are not yet defined
+        alone = type(
+            cls.__name__,
+            (),
+            {"__annotations__": {f.name: f.type}, "__module__": cls.__module__},
+        )
+        try:
+            hint = get_type_hints(alone, localns=dict(vars(cls)), include_extras=True)
+        except Exception:  # noqa: BLE001, S112
+            continue
+        types[f.name] = resolve(hint[f.name], f"{cls.__qualname__}.{f.name}")
+    return types
+
+
+def _compare_arrays(cls: Any, types: dict[str, Any]):
     """
     Gives a class with fields which are arrays an __eq__ and __hash__ which compare them by what they hold, as the
     dataclass's own compare each field with ==, which of arrays gives an array. Arrays are equal which hold the same
     bits: so one of NaN equals itself, and 0.0 is not -0.0
     """
-    np = sys.modules.get("numpy")
-    if np is None or not cls.__dataclass_params__.eq:
+    if not cls.__dataclass_params__.eq:
         return
 
     # Here, as introspect imports this module
     from . import schema as s
-    from .introspect import resolve
 
-    arrays = set()
-    for f in fields(cls):
-        try:
-            # Each alone, as others may name classes which are not yet defined
-            tp = (
-                eval(f.type, dict(vars(sys.modules[cls.__module__])))
-                if isinstance(f.type, str)
-                else f.type
-            )
-            t = resolve(tp, f.name)
-        except (NameError, AttributeError, KeyError, SyntaxError, TypeError):
-            continue
-        if isinstance(t.inner if isinstance(t, s.Optional) else t, s.Array):
-            arrays.add(f.name)
+    arrays = {
+        name
+        for name, t in types.items()
+        if isinstance(t.inner if isinstance(t, s.Optional) else t, s.Array)
+    }
     if not arrays:
         return
 
+    # Which an array field needs
+    np = sys.modules["numpy"]
     names = [f.name for f in fields(cls) if f.compare]
 
     def bits(value: Any) -> Any:
