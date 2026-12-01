@@ -1,4 +1,5 @@
 import datetime as dt
+import sys
 
 import pytest
 from schemas import common, trades, tree
@@ -193,6 +194,11 @@ class B:
 """
 
 
+_DEFERRED = pytest.mark.skipif(
+    sys.version_info < (3, 14), reason="Annotations are evaluated as the class is"
+)
+
+
 @pytest.mark.parametrize(
     ("annotation", "message"),
     [
@@ -228,9 +234,11 @@ class B:
     ],
 )
 def test_unsupported_types(make_module, annotation, message):
-    module = make_module(
-        _PREAMBLE
-        + f"""
+    # As the class is defined: but for the one which names what is never defined, which is when the schema is built
+    with pytest.raises(SchemaError, match=message):
+        module = make_module(
+            _PREAMBLE
+            + f"""
 @dataclass(frozen=True)
 class Undecorated:
     value: int
@@ -243,8 +251,51 @@ class Flags(Flag):
 class Bad:
     bad: "{annotation}"
 """
+        )
+        assert annotation == "Missing"
+        build_schema([module])
+
+
+@pytest.mark.parametrize(
+    "annotation",
+    [
+        '"Later"',
+        '"A | Later"',
+        'tuple["Later", ...]',
+        # Without quotes, as annotations are evaluated when needed
+        pytest.param("Later", marks=_DEFERRED),
+        pytest.param("tuple[Later, ...]", marks=_DEFERRED),
+    ],
+)
+def test_unsupported_types_of_what_is_defined_later(make_module, annotation):
+    """A field naming a class defined after its own is not checked until the schema is built"""
+    module = make_module(
+        _PREAMBLE
+        + f"""
+@native
+@dataclass(frozen=True)
+class Good:
+    own: "Good | None"
+    later: "Fine"
+    value: int = 0
+
+@native
+@dataclass(frozen=True)
+class Bad:
+    bad: {annotation}
+    value: int = 0
+
+@native
+@dataclass(frozen=True)
+class Fine:
+    value: int = 0
+
+@dataclass(frozen=True)
+class Later:
+    value: int = 0
+"""
     )
-    with pytest.raises(SchemaError, match=message):
+    with pytest.raises(SchemaError, match=r"Bad\.bad: .*Later"):
         build_schema([module])
 
 

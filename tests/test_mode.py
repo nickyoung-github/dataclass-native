@@ -165,3 +165,23 @@ print("plain:", vars(money), Fund("f", manager="m"))
     ) in out
     # As in strict mode, so that code which runs without a binding runs with one
     assert _UNDECORATED_MESSAGE in out
+
+
+@pytest.mark.parametrize("mode", list(Mode))
+def test_unsupported_field_is_refused_as_the_class_is_defined(mode):
+    script = """
+from dataclasses import dataclass
+from dataclass_native import native
+from dataclass_native.schema import SchemaError
+
+try:
+    @native
+    @dataclass
+    class Bad:
+        items: list[int]
+except SchemaError as e:
+    print("refused:", e)
+"""
+    assert (
+        "refused: Bad.items: list[int] is not supported, as only immutable types are: use tuple[T, ...]"
+    ) in _run(mode, script)
