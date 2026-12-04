@@ -513,6 +513,28 @@ struct type_caster<dataclass_native::Mutable<T>>
     }
 };
 
+// As a Mutable
+template <typename T>
+struct type_caster<dataclass_native::SharedMutable<T>>
+{
+    using Caster = make_caster<std::shared_ptr<T>>;
+    NB_TYPE_CASTER(dataclass_native::SharedMutable<T>, Caster::Name)
+
+    bool from_python(handle src, uint32_t flags, cleanup_list* cleanup) noexcept
+    {
+        Caster caster;
+        if (src.is_none() || !caster.from_python(src, flags, cleanup))
+            return false;
+        value = Value(std::move(caster.value));
+        return true;
+    }
+
+    static handle from_cpp(const Value& value, rv_policy policy, cleanup_list* cleanup) noexcept
+    {
+        return Caster::from_cpp(value.ptr(), policy, cleanup);
+    }
+};
+
 // A numpy array of what the Array holds, which is not copied, and keeps what it holds alive. It cannot be written to,
 // unless the Array may be. Made from an array of exactly its type and number of dimensions, whose numbers are copied
 template <typename T, size_t N, bool W>

@@ -597,15 +597,10 @@ class _ModuleGenerator:
                 if f.has_default
                 else f"                {field}: {WIRE}::Reader::required({of}, {key}, field{index})?,\n"
             )
-        # One which is not frozen is not shared
         record = (
-            ""
-            if struct.mutable
-            else (
-                f"\nimpl {WIRE}::Record for {name} {{\n"
-                f"    const TAG: &'static str = {_string(struct.tag)};\n"
-                "}\n"
-            )
+            f"\nimpl {WIRE}::Record for {name} {{\n"
+            f"    const TAG: &'static str = {_string(struct.tag)};\n"
+            "}\n"
         )
         return (
             "#[derive(Debug, Clone, PartialEq)]\n"
@@ -707,6 +702,8 @@ class _ModuleGenerator:
                 return f"std::collections::BTreeSet<{self.__key(element, union)}>"
             case s.Map(key, value):
                 return f"std::collections::BTreeMap<{self.__key(key, union)}, {self.type(value, union)}>"
+            case s.Shared(s.StructRef(module, name, mutable=True)):
+                return f"{RUNTIME}::SharedMutable<{self.__path(module, name)}>"
             case s.Shared(target):
                 return f"{RUNTIME}::Shared<{self.type(target, union)}>"
             case s.Indirect(target):
@@ -841,6 +838,8 @@ class _ModuleGenerator:
                 ]
                 made = f"from([{', '.join(entries)}])" if entries else "new()"
                 return f"std::collections::BTreeMap::{made}"
+            case s.Shared(s.StructRef(mutable=True) as target):
+                return f"{RUNTIME}::SharedMutable::from({self.value(target, v, where, union)})"
             case s.Shared(target):
                 return f"{RUNTIME}::Shared::new({self.value(target, v, where, union)})"
             case s.Indirect(target):

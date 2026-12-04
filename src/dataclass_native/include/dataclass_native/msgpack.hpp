@@ -275,7 +275,7 @@ namespace dataclass_native::msgpack
             struct Row
             {
                 const std::uint8_t* at;
-                std::shared_ptr<const void> object;
+                std::shared_ptr<void> object;
                 bool reading = false;
             };
 
@@ -1152,9 +1152,9 @@ namespace dataclass_native::msgpack
             }
         };
 
-        // As a reference to its T, which is written in the table of its class
-        template <class T>
-        struct Codec<Shared<T>>
+        // As a reference to its T, which is written in the table of its class. H holds it: a Shared, or a SharedMutable
+        template <class H, class T>
+        struct ReferenceCodec
         {
             static constexpr Kind kind = Kind::Reference;
             static constexpr bool shares = true;
@@ -1164,7 +1164,7 @@ namespace dataclass_native::msgpack
                 return Reflect<T>::tag;
             }
 
-            static void write(Writer& writer, const Shared<T>& value)
+            static void write(Writer& writer, const H& value)
             {
                 if (!value)
                     throw Error("An empty Shared cannot be written");
@@ -1181,13 +1181,18 @@ namespace dataclass_native::msgpack
                     Codec<T>::write(writer, *value);
                     writer.tables[table].rows[row] = std::exchange(writer.out, std::move(rest));
                 }
+                else if (writer.tables[table].rows[row].empty())
+                {
+                    // Still being written: which only an object that is not frozen may come to be
+                    throw Error("An object which holds itself cannot be written");
+                }
 
                 writer.extension(reference_type, 8);
                 writer.big_endian(table);
                 writer.big_endian(row);
             }
 
-            static Shared<T> read(Reader& reader)
+            static H read(Reader& reader)
             {
                 const auto [table, row] = reader.reference();
                 if (reader.tables[table].tag != Reflect<T>::tag)
@@ -1199,12 +1204,23 @@ namespace dataclass_native::msgpack
                     if (std::exchange(reader.tables[table].rows[row].reading, true))
                         throw Mismatch{};
                     const std::uint8_t* rest = std::exchange(reader.at, reader.tables[table].rows[row].at);
-                    auto object = std::make_shared<const T>(Codec<T>::read(reader));
+                    auto object = std::make_shared<T>(Codec<T>::read(reader));
                     reader.at = rest;
                     reader.tables[table].rows[row].object = std::move(object);
                 }
-                return Shared<T>(std::static_pointer_cast<const T>(reader.tables[table].rows[row].object));
+                return H(std::static_pointer_cast<T>(reader.tables[table].rows[row].object));
             }
+        };
+
+        template <class T>
+        struct Codec<Shared<T>> : ReferenceCodec<Shared<T>, T>
+        {
+        };
+
+        // One which is not frozen, likewise
+        template <class T>
+        struct Codec<SharedMutable<T>> : ReferenceCodec<SharedMutable<T>, T>
+        {
         };
 
         // As a map of each field's name and value

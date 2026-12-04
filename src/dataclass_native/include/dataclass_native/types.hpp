@@ -227,6 +227,21 @@ namespace dataclass_native
         std::shared_ptr<T> ptr_;
     };
 
+    // A Mutable which a Shared field holds: one in all else, but written once, in the table of its class, so that
+    // what was one object is one when read
+    template <class T>
+    class SharedMutable : public Mutable<T>
+    {
+    public:
+        using Mutable<T>::Mutable;
+
+        SharedMutable() = default;
+
+        SharedMutable(Mutable<T> value) : Mutable<T>(std::move(value))
+        {
+        }
+    };
+
     // A numpy array of numbers, of N dimensions: shared rather than copied, by what holds it and by the arrays which
     // Python reads it as. Compared by value. *array is its numbers, the last of its dimensions varying fastest (as
     // numpy's C order), and array(i, j) is one of them. It is immutable unless Writeable, as is that of a class which

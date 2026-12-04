@@ -7,7 +7,7 @@ import numpy as np
 import pydantic
 from pydantic import ConfigDict, Field
 
-from dataclass_native import DiscriminatedUnion, native
+from dataclass_native import DiscriminatedUnion, Shared, native
 from dataclass_native.arrays import Matrix, Vector
 
 
@@ -48,6 +48,27 @@ class Node:
 
     name: str
     next: "Node | None" = None
+
+
+@native
+@dataclass
+class Member:
+    """Shares its own class, and so may come to hold itself"""
+
+    name: str
+    sponsor: "Shared[Member] | None" = None
+
+
+@native
+@dataclass(frozen=True)
+class Account:
+    """Its customers are one object each, however many times they are held"""
+
+    owner: Shared[Customer]
+    joint: Shared[Customer] | None = None
+    others: tuple[Shared[Customer], ...] = ()
+    either: Shared[DiscriminatedUnion[Address, Customer]] | None = None
+    members: tuple[Shared[Member], ...] = ()
 
 
 @native

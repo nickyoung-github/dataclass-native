@@ -3,7 +3,7 @@
 
 use crate::{date_of, days_of, json, msgpack};
 use crate::{
-    Array, Bytes, Date, DateTime, Decimal, Indirect, Mutable, MutableArray, NaiveDateTime, Ordered, TimeDelta,
+    Array, Bytes, Date, DateTime, Decimal, Indirect, Mutable, MutableArray, NaiveDateTime, Ordered, SharedMutable, TimeDelta,
     TimeOfDay, Uuid,
 };
 pub use crate::fields::{maker, Field, Fields, Told};
@@ -688,6 +688,16 @@ impl<T: Changing> Native for Mutable<T> {
 
     fn from_native(value: &Bound<'_, PyAny>) -> PyResult<Self> {
         T::unwrap(value)
+    }
+}
+
+impl<T: Changing> Native for SharedMutable<T> {
+    fn to_native<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        T::wrap(py, Mutable::clone(self))
+    }
+
+    fn from_native(value: &Bound<'_, PyAny>) -> PyResult<Self> {
+        T::unwrap(value).map(SharedMutable::from)
     }
 }
 

@@ -113,7 +113,7 @@ mostly of what the objects mean, not of speed.
 | Its fields | Set once, when it is made | May be set at any time |
 | Held by another object | By value: natively, within the struct which holds it | By reference: what holds it holds that object, and sees what is set on it |
 | Read from a field | A view of it within a frozen object, without copying. A copy, if what holds it is not frozen | The object which was given, itself |
-| `Shared[...]` | May be, so that it is written once, and is still shared when read | Says nothing more of it, as it is held by reference already. It is written wherever it is held, so what was one object is read back as several |
+| `Shared[...]` | May be, so that it is written once, and is still shared when read | May be, likewise, though it is held by reference already. Without it, it is written wherever it is held, so what was one object is read back as several |
 | Hash | As a dataclass has | None |
 | Numpy arrays | Read-only | May be written to |
 | An object which holds itself | Cannot be | Can be, but is then not written as msgpack or JSON |

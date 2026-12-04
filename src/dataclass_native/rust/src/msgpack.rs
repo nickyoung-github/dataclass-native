@@ -2,13 +2,13 @@
 //! code implements `Wire` for each struct, enum and union.
 
 use crate::{
-    Array, Bytes, Date, DateTime, Decimal, Indirect, Mutable, MutableArray, NaiveDateTime, Ordered, TimeDelta,
-    TimeOfDay, Uuid,
+    Array, Bytes, Date, DateTime, Decimal, Indirect, Mutable, MutableArray, NaiveDateTime, Ordered, SharedMutable,
+    TimeDelta, TimeOfDay, Uuid,
 };
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 /// What is read is not msgpack, or not the type being read, as written: or a value cannot be written
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,14 +189,34 @@ impl Writer {
 
     /// A reference to a shared object, which is written if it has not been
     pub fn share<T: Record>(&mut self, shared: &Arc<T>) -> Result<(), Error> {
-        let address = Arc::as_ptr(shared) as usize;
+        self.refer(T::TAG, Arc::as_ptr(shared) as usize, |writer| T::write(shared, writer))
+    }
+
+    /// As share, of one which is not frozen
+    pub fn share_mutable<T: Record>(&mut self, shared: &Mutable<T>) -> Result<(), Error> {
+        self.refer(T::TAG, shared.address(), |writer| shared.read().write(writer))
+    }
+
+    /// A reference to the object at an address, of the class of a tag, which write writes: itself, not a reference
+    fn refer(
+        &mut self,
+        tag: &'static str,
+        address: usize,
+        write: impl FnOnce(&mut Self) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let (table, row) = match self.references.get(&address) {
-            Some(reference) => *reference,
+            Some(&(table, row)) => {
+                // Still being written: which only an object that is not frozen may come to be
+                if self.tables[table as usize].1[row as usize].is_empty() {
+                    return Err(Error("An object which holds itself cannot be written".to_string()));
+                }
+                (table, row)
+            }
             None => {
-                let table = match self.tables.iter().position(|(tag, _)| *tag == T::TAG) {
+                let table = match self.tables.iter().position(|(held, _)| *held == tag) {
                     Some(table) => table,
                     None => {
-                        self.tables.push((T::TAG, Vec::new()));
+                        self.tables.push((tag, Vec::new()));
                         self.tables.len() - 1
                     }
                 };
@@ -205,8 +225,7 @@ impl Writer {
                 self.tables[table].1.push(Vec::new());
                 self.references.insert(address, (table as u32, row as u32));
                 let outer = std::mem::take(&mut self.out);
-                // Itself, not a reference to it
-                let written = T::write(shared, self);
+                let written = write(self);
                 self.tables[table].1[row] = std::mem::replace(&mut self.out, outer);
                 written?;
                 (table as u32, row as u32)
@@ -558,6 +577,16 @@ impl<'a> Reader<'a> {
 
     /// The shared object which a reference is to, which is read if it has not been
     pub fn shared<T: Record>(&mut self) -> Read<Arc<T>> {
+        self.object(|value: T| value)
+    }
+
+    /// As shared, of one which is not frozen
+    pub fn shared_mutable<T: Record>(&mut self) -> Read<Mutable<T>> {
+        self.object(RwLock::<T>::new).map(Mutable)
+    }
+
+    /// What is made of the shared object, of class T, which a reference is to: once, however many refer to it
+    fn object<T: Record, O: Any + Send + Sync>(&mut self, make: fn(T) -> O) -> Read<Arc<O>> {
         let (table, row, tag) = self.reference()?;
         if tag != T::TAG {
             return Err(Fault::Mismatch);
@@ -570,7 +599,7 @@ impl<'a> Reader<'a> {
             (position, Slot::Unread) => *position,
         };
         self.tables[table].rows[row].1 = Slot::Reading;
-        let object = Arc::new(self.at(position, T::read)?);
+        let object = Arc::new(make(self.at(position, T::read)?));
         self.tables[table].rows[row].1 = Slot::Read(object.clone());
         Ok(object)
     }
@@ -975,6 +1004,19 @@ impl<T: Record> Wire for Arc<T> {
 
     fn read(reader: &mut Reader<'_>) -> Read<Self> {
         reader.shared()
+    }
+}
+
+/// One which is not frozen, likewise
+impl<T: Record> Wire for SharedMutable<T> {
+    const BUNDLED: bool = true;
+
+    fn write(&self, writer: &mut Writer) -> Result<(), Error> {
+        writer.share_mutable(self)
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Read<Self> {
+        reader.shared_mutable().map(SharedMutable::from)
     }
 }
 

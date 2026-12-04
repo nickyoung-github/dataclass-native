@@ -327,8 +327,8 @@ class _Builder:
             self.__use_module(tp.__module__)
             mutable = not tp.__dataclass_params__.frozen  # pyright: ignore[reportAttributeAccessIssue]
             ref = s.StructRef(tp.__module__, tp.__name__, tp, mutable)
-            # One which is not frozen is held by reference as it is, so Shared says nothing more of it
-            return s.Shared(ref) if shared and not mutable else ref
+            # One which is not frozen is held by reference as it is: Shared says that it is written once too
+            return s.Shared(ref) if shared else ref
 
         if shared:
             raise SchemaError(

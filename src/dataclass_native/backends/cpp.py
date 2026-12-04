@@ -363,6 +363,9 @@ class _ModuleGenerator:
                     return f"{RUNTIME}::DiscriminatedUnion<{types}>"
                 self.__std_includes.add("variant")
                 return f"std::variant<{types}>"
+            case s.Shared(s.StructRef(module, name, mutable=True)):
+                self.__runtime = True
+                return f"{RUNTIME}::SharedMutable<{self.__name(module, name)}>"
             case s.Shared(target):
                 self.__runtime = True
                 return f"{RUNTIME}::Shared<{self.type(target)}>"

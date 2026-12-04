@@ -5,7 +5,8 @@
 
 use crate::msgpack::Record;
 use crate::{
-    Array, Bytes, Date, DateTime, Decimal, Mutable, MutableArray, NaiveDateTime, Ordered, TimeDelta, TimeOfDay, Uuid,
+    Array, Bytes, Date, DateTime, Decimal, Mutable, MutableArray, NaiveDateTime, Ordered, SharedMutable, TimeDelta,
+    TimeOfDay, Uuid,
 };
 pub use arrow_array;
 use arrow_array::builder::{BinaryBuilder, BooleanBuilder, FixedSizeBinaryBuilder, PrimitiveBuilder, StringBuilder};
@@ -26,7 +27,7 @@ use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 /// Of a table's schema: the tag of the class its rows are of
 pub const TAG: &str = "dataclass_native:tag";
@@ -113,6 +114,9 @@ pub fn to_arrow<'a, T: Table>(values: impl IntoIterator<Item = &'a T>) -> Result
     for value in values {
         if T::SHARES {
             value.walk(&mut writer);
+            if writer.looped {
+                return Err(Error("An object which holds itself cannot be written".to_string()));
+            }
         }
         T::append(&mut builder, value, &writer)?;
     }
@@ -163,6 +167,10 @@ pub struct Writer {
     /// By where a shared object is, its row
     rows: HashMap<usize, u32>,
     tables: Vec<Written>,
+    /// Where the objects are whose own shared objects are being found
+    walking: Vec<usize>,
+    /// Whether one of them was met again: as only an object which is not frozen may be, if it holds itself
+    looped: bool,
 }
 
 impl Sharing for Writer {
@@ -170,8 +178,15 @@ impl Sharing for Writer {
         fn build<T: Table + Record>(objects: &[Object], writer: &Writer) -> Result<RecordBatch, Error> {
             let mut builder = T::Builder::default();
             for object in objects {
-                let object = object.downcast_ref::<T>().expect("a table is of the objects of its class");
-                T::append(&mut builder, object, writer)?;
+                // As it is held: itself, or to be read if it is not frozen
+                match object.downcast_ref::<T>() {
+                    Some(object) => T::append(&mut builder, object, writer)?,
+                    None => {
+                        let object = object.downcast_ref::<RwLock<T>>().expect("a table is of the objects of its class");
+                        let object = object.read().expect("a Mutable was being written to by what panicked");
+                        T::append(&mut builder, &object, writer)?;
+                    }
+                }
             }
             table::<T>(builder)
         }
@@ -183,20 +198,46 @@ impl Sharing for Writer {
 impl Writer {
     /// Gives a shared object a row, if it has none: and then those it shares, as they are first met in it
     pub fn share<T: Table + Record>(&mut self, shared: &Arc<T>) {
-        let address = Arc::as_ptr(shared) as usize;
+        self.take(<T as Table>::TAG, Arc::as_ptr(shared) as usize, || shared.clone(), |writer| T::walk(shared, writer));
+    }
+
+    /// As share, of one which is not frozen
+    pub fn share_mutable<T: Table + Record>(&mut self, shared: &Mutable<T>) {
+        self.take(<T as Table>::TAG, shared.address(), || shared.0.clone(), |writer| shared.read().walk(writer));
+    }
+
+    fn take<O: Any + Send + Sync>(
+        &mut self,
+        tag: &'static str,
+        address: usize,
+        object: impl FnOnce() -> Arc<O>,
+        walk: impl FnOnce(&mut Self),
+    ) {
         if self.rows.contains_key(&address) {
+            self.looped |= self.walking.contains(&address);
             return;
         }
-        let Some(table) = self.tables.iter_mut().find(|table| table.tag == <T as Table>::TAG) else { return };
+        let Some(table) = self.tables.iter_mut().find(|table| table.tag == tag) else { return };
         self.rows.insert(address, table.objects.len() as u32);
-        table.objects.push(shared.clone());
+        table.objects.push(object());
         // What it shares itself, not it again
-        T::walk(shared, self);
+        self.walking.push(address);
+        walk(self);
+        self.walking.pop();
     }
 
     /// The row of a shared object
     pub fn row<T>(&self, shared: &Arc<T>) -> Result<u32, Error> {
-        let row = self.rows.get(&(Arc::as_ptr(shared) as usize));
+        self.row_at(Arc::as_ptr(shared) as usize)
+    }
+
+    /// As row, of one which is not frozen
+    pub fn row_mutable<T>(&self, shared: &Mutable<T>) -> Result<u32, Error> {
+        self.row_at(shared.address())
+    }
+
+    fn row_at(&self, address: usize) -> Result<u32, Error> {
+        let row = self.rows.get(&address);
         row.copied().ok_or_else(|| Error("An object is shared whose class the schema does not say is".to_string()))
     }
 }
@@ -235,6 +276,16 @@ impl Sharing for Reading<'_> {
 impl Reading<'_> {
     /// The shared object which is a row of the table of its class, which is read if it has not been
     pub fn shared<T: Table + Record>(&mut self, row: u32) -> Read<Arc<T>> {
+        self.object(row, |value: T| value)
+    }
+
+    /// As shared, of one which is not frozen
+    pub fn shared_mutable<T: Table + Record>(&mut self, row: u32) -> Read<Mutable<T>> {
+        self.object(row, RwLock::<T>::new).map(Mutable)
+    }
+
+    /// What is made of the shared object which is a row of the table of class T: once, however many refer to it
+    fn object<T: Table + Record, O: Any + Send + Sync>(&mut self, row: u32, make: fn(T) -> O) -> Read<Arc<O>> {
         let row = row as usize;
         let index = self.tables.iter().position(|table| table.tag == <T as Table>::TAG).ok_or(Fault)?;
         match self.tables[index].rows.get(row).ok_or(Fault)? {
@@ -246,7 +297,7 @@ impl Reading<'_> {
         self.tables[index].rows[row] = Slot::Reading;
         let reader = Rc::clone(&self.tables[index].reader);
         let reader = reader.downcast_ref::<T::Reader>().ok_or(Fault)?;
-        let object = Arc::new(T::get(reader, row, self)?);
+        let object = Arc::new(make(T::get(reader, row, self)?));
         self.tables[index].rows[row] = Slot::Read(object.clone());
         Ok(object)
     }
@@ -1003,6 +1054,53 @@ impl<T: Table + Record> Column for Arc<T> {
             return Err(Fault);
         }
         tables.shared(reader.value(row))
+    }
+}
+
+/// One which is not frozen, likewise
+impl<T: Table + Record> Column for SharedMutable<T> {
+    const SHARES: bool = true;
+    type Builder = PrimitiveBuilder<UInt32Type>;
+    type Reader = PrimitiveArray<UInt32Type>;
+
+    fn data_type() -> DataType {
+        DataType::UInt32
+    }
+
+    fn field(name: &str) -> Field {
+        <Arc<T> as Column>::field(name)
+    }
+
+    fn walk(&self, writer: &mut Writer) {
+        writer.share_mutable(self);
+    }
+
+    fn append(builder: &mut Self::Builder, value: &Self, writer: &Writer) -> Result<(), Error> {
+        builder.append_value(writer.row_mutable(value)?);
+        Ok(())
+    }
+
+    fn append_null(builder: &mut Self::Builder) {
+        builder.append_null();
+    }
+
+    fn finish(mut builder: Self::Builder) -> ArrayRef {
+        Arc::new(builder.finish())
+    }
+
+    fn reader(array: &ArrayRef) -> Read<Self::Reader> {
+        cast(array)
+    }
+
+    fn is_null(reader: &Self::Reader, row: usize) -> bool {
+        reader.is_null(row)
+    }
+
+    fn get(reader: &Self::Reader, row: usize, tables: &mut Reading) -> Read<Self> {
+        if reader.is_null(row) {
+            return Err(Fault);
+        }
+        tables.shared_mutable(reader.value(row)).map(SharedMutable::from)
     }
 }
 
