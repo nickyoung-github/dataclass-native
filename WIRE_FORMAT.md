@@ -92,7 +92,8 @@ value: such a type is always a bundle, even when nothing happens to be shared.
 - One of a class which is not frozen is shared likewise. It may have been set to hold itself, directly or through
   others: it is then not written, as it could not be read.
 - Tables are in the order in which their classes are first met, and rows in the order in which their objects are,
-  in writing the root: fields in order, a shared object's own fields when it is first met.
+  in writing the root, fields in order, and then each shared object in the order met: so what an object shares
+  follows what was met before it, and is not written within it.
 - `Shared[A | B]` is a plain union though both members are classes, as a reference names its table, and so its
   class.
 

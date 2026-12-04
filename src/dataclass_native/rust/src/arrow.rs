@@ -114,13 +114,21 @@ pub fn to_arrow<'a, T: Table>(values: impl IntoIterator<Item = &'a T>) -> Result
     for value in values {
         if T::SHARES {
             value.walk(&mut writer);
-            if writer.looped {
-                return Err(Error("An object which holds itself cannot be written".to_string()));
-            }
         }
         T::append(&mut builder, value, &writer)?;
     }
     let root = table::<T>(builder)?;
+    // What each shared object shares, after what first met it, not within it: so however many are within one another
+    let mut index = 0;
+    while index < writer.shared.len() {
+        let walk = writer.shared[index].take().expect("what a shared object shares is found once");
+        writer.walking = Some(index as u32);
+        walk(&mut writer);
+        index += 1;
+    }
+    if writer.may_loop && crate::looped(writer.shared.len(), &writer.holds) {
+        return Err(Error("An object which holds itself cannot be written".to_string()));
+    }
     // Each after the root, as it is then known what is shared: and nothing more is met in holding them
     let mut shared = Vec::new();
     for index in 0..writer.tables.len() {
@@ -134,11 +142,11 @@ pub fn to_arrow<'a, T: Table>(values: impl IntoIterator<Item = &'a T>) -> Result
 /// The objects which Arrow tables hold
 pub fn from_arrow<T: Table>(tables: &Tables) -> Result<Vec<T>, Error> {
     let read = || -> Read<Vec<T>> {
-        let mut reading = Reading { given: &tables.shared, tables: Vec::new() };
+        let mut reading = Reading { given: &tables.shared, tables: Vec::new(), sharing: 0, deep: None };
         T::shared(&mut reading)?;
         let rows: ArrayRef = Arc::new(StructArray::from(tables.root.clone()));
         let reader = T::reader(&rows)?;
-        (0..tables.root.num_rows()).map(|row| T::get(&reader, row, &mut reading)).collect()
+        (0..tables.root.num_rows()).map(|row| reading.shallowly(|reading| T::get(&reader, row, reading))).collect()
     };
     read().map_err(|Fault| Error(format!("The tables do not hold {}, as it is held", std::any::type_name::<T>())))
 }
@@ -164,14 +172,20 @@ struct Written {
 /// The objects which are shared by what is being written: each of which has a row of the table of its class
 #[derive(Default)]
 pub struct Writer {
-    /// By where a shared object is, its row
-    rows: HashMap<usize, u32>,
+    /// By where a shared object is, its row: and which of the shared objects it is
+    rows: HashMap<usize, (u32, u32)>,
     tables: Vec<Written>,
-    /// Where the objects are whose own shared objects are being found
-    walking: Vec<usize>,
-    /// Whether one of them was met again: as only an object which is not frozen may be, if it holds itself
-    looped: bool,
+    /// What finds the objects which each shared object shares, in the order met: once what met it has been
+    shared: Vec<Option<Walk>>,
+    /// Which of them is that whose own are being found, if one is: and each pair of them of which the first holds
+    /// the second
+    walking: Option<u32>,
+    holds: Vec<(u32, u32)>,
+    /// Whether any is of a class which is not frozen: as only then may one hold itself
+    may_loop: bool,
 }
+
+type Walk = Box<dyn FnOnce(&mut Writer)>;
 
 impl Sharing for Writer {
     fn class<T: Table + Record>(&mut self) -> Read<()> {
@@ -196,34 +210,41 @@ impl Sharing for Writer {
 }
 
 impl Writer {
-    /// Gives a shared object a row, if it has none: and then those it shares, as they are first met in it
+    /// Gives a shared object a row, if it has none: those it shares are given theirs once what met it has been
     pub fn share<T: Table + Record>(&mut self, shared: &Arc<T>) {
-        self.take(<T as Table>::TAG, Arc::as_ptr(shared) as usize, || shared.clone(), |writer| T::walk(shared, writer));
+        let held = || -> (Object, Walk) {
+            let shared = shared.clone();
+            (shared.clone(), Box::new(move |writer| T::walk(&shared, writer)))
+        };
+        self.take(<T as Table>::TAG, Arc::as_ptr(shared) as usize, false, held);
     }
 
     /// As share, of one which is not frozen
     pub fn share_mutable<T: Table + Record>(&mut self, shared: &Mutable<T>) {
-        self.take(<T as Table>::TAG, shared.address(), || shared.0.clone(), |writer| shared.read().walk(writer));
+        let held = || -> (Object, Walk) {
+            let shared = shared.clone();
+            (shared.0.clone(), Box::new(move |writer| shared.read().walk(writer)))
+        };
+        self.take(<T as Table>::TAG, shared.address(), true, held);
     }
 
-    fn take<O: Any + Send + Sync>(
-        &mut self,
-        tag: &'static str,
-        address: usize,
-        object: impl FnOnce() -> Arc<O>,
-        walk: impl FnOnce(&mut Self),
-    ) {
-        if self.rows.contains_key(&address) {
-            self.looped |= self.walking.contains(&address);
-            return;
+    fn take(&mut self, tag: &'static str, address: usize, may_loop: bool, held: impl FnOnce() -> (Object, Walk)) {
+        let index = match self.rows.get(&address) {
+            Some(&(_, index)) => index,
+            None => {
+                let Some(table) = self.tables.iter_mut().find(|table| table.tag == tag) else { return };
+                let index = self.shared.len() as u32;
+                self.rows.insert(address, (table.objects.len() as u32, index));
+                let (object, walk) = held();
+                table.objects.push(object);
+                self.shared.push(Some(walk));
+                self.may_loop |= may_loop;
+                index
+            }
+        };
+        if let Some(walking) = self.walking {
+            self.holds.push((walking, index));
         }
-        let Some(table) = self.tables.iter_mut().find(|table| table.tag == tag) else { return };
-        self.rows.insert(address, table.objects.len() as u32);
-        table.objects.push(object());
-        // What it shares itself, not it again
-        self.walking.push(address);
-        walk(self);
-        self.walking.pop();
     }
 
     /// The row of a shared object
@@ -237,8 +258,8 @@ impl Writer {
     }
 
     fn row_at(&self, address: usize) -> Result<u32, Error> {
-        let row = self.rows.get(&address);
-        row.copied().ok_or_else(|| Error("An object is shared whose class the schema does not say is".to_string()))
+        let row = self.rows.get(&address).map(|&(row, _)| row);
+        row.ok_or_else(|| Error("An object is shared whose class the schema does not say is".to_string()))
     }
 }
 
@@ -259,6 +280,31 @@ struct Held {
 pub struct Reading<'a> {
     given: &'a [(String, RecordBatch)],
     tables: Vec<Held>,
+    /// How many shared objects what is being read is within
+    sharing: usize,
+    /// A shared object which is within too many others to be read within them: so what is being read is not read
+    deep: Option<Deep>,
+}
+
+/// How many shared objects one is read within, before it is read first: so that reading is not too deeply nested
+const MAX_SHARING: usize = 64;
+
+type Build = for<'r, 'a> fn(&'r mut Reading<'a>, usize, usize) -> Read<()>;
+
+/// A shared object, by its table and row, and what reads it
+#[derive(Clone, Copy)]
+struct Deep {
+    table: usize,
+    row: usize,
+    build: Build,
+}
+
+fn build_frozen<T: Table + Record>(reading: &mut Reading<'_>, table: usize, row: usize) -> Read<()> {
+    reading.build(table, row, |value: T| value)
+}
+
+fn build_mutable<T: Table + Record>(reading: &mut Reading<'_>, table: usize, row: usize) -> Read<()> {
+    reading.build(table, row, RwLock::<T>::new)
 }
 
 impl Sharing for Reading<'_> {
@@ -276,30 +322,88 @@ impl Sharing for Reading<'_> {
 impl Reading<'_> {
     /// The shared object which is a row of the table of its class, which is read if it has not been
     pub fn shared<T: Table + Record>(&mut self, row: u32) -> Read<Arc<T>> {
-        self.object(row, |value: T| value)
+        self.object(row, |value: T| value, build_frozen::<T>)
     }
 
     /// As shared, of one which is not frozen
     pub fn shared_mutable<T: Table + Record>(&mut self, row: u32) -> Read<Mutable<T>> {
-        self.object(row, RwLock::<T>::new).map(Mutable)
+        self.object(row, RwLock::<T>::new, build_mutable::<T>).map(Mutable)
     }
 
     /// What is made of the shared object which is a row of the table of class T: once, however many refer to it
-    fn object<T: Table + Record, O: Any + Send + Sync>(&mut self, row: u32, make: fn(T) -> O) -> Read<Arc<O>> {
+    fn object<T: Table + Record, O: Any + Send + Sync>(
+        &mut self,
+        row: u32,
+        make: fn(T) -> O,
+        build: Build,
+    ) -> Read<Arc<O>> {
         let row = row as usize;
-        let index = self.tables.iter().position(|table| table.tag == <T as Table>::TAG).ok_or(Fault)?;
-        match self.tables[index].rows.get(row).ok_or(Fault)? {
-            Slot::Read(object) => return Arc::clone(object).downcast().map_err(|_| Fault),
-            // It shares itself, which no object held could
-            Slot::Reading => return Err(Fault),
-            Slot::Unread => {}
+        let table = self.tables.iter().position(|table| table.tag == <T as Table>::TAG).ok_or(Fault)?;
+        if let Slot::Unread = self.tables[table].rows.get(row).ok_or(Fault)? {
+            if self.sharing == MAX_SHARING {
+                // Within too many others to be read within them: it is read first
+                self.deep = Some(Deep { table, row, build });
+                return Err(Fault);
+            }
+            self.build(table, row, make)?;
         }
-        self.tables[index].rows[row] = Slot::Reading;
-        let reader = Rc::clone(&self.tables[index].reader);
+        match &self.tables[table].rows[row] {
+            Slot::Read(object) => Arc::clone(object).downcast().map_err(|_| Fault),
+            // It shares itself, which no object held could
+            _ => Err(Fault),
+        }
+    }
+
+    /// Reads the shared object of a row, if it has not been
+    fn build<T: Table + Record, O: Any + Send + Sync>(&mut self, table: usize, row: usize, make: fn(T) -> O) -> Read<()> {
+        match self.tables[table].rows[row] {
+            Slot::Unread => {}
+            Slot::Read(_) => return Ok(()),
+            Slot::Reading => return Err(Fault),
+        }
+        self.tables[table].rows[row] = Slot::Reading;
+        let reader = Rc::clone(&self.tables[table].reader);
         let reader = reader.downcast_ref::<T::Reader>().ok_or(Fault)?;
-        let object = Arc::new(make(T::get(reader, row, self)?));
-        self.tables[index].rows[row] = Slot::Read(object.clone());
-        Ok(object)
+        self.sharing += 1;
+        let read = T::get(reader, row, self);
+        self.sharing -= 1;
+        match read {
+            Ok(value) => {
+                self.tables[table].rows[row] = Slot::Read(Arc::new(make(value)));
+                Ok(())
+            }
+            Err(fault) => {
+                // Not read, e.g. as what it shares is to be read first
+                self.tables[table].rows[row] = Slot::Unread;
+                Err(fault)
+            }
+        }
+    }
+
+    /// What read gives, however many shared objects are within one another: each which is within too many is read
+    /// first, and then what was reading it again
+    fn shallowly<T>(&mut self, mut read: impl FnMut(&mut Self) -> Read<T>) -> Read<T> {
+        let mut first: Vec<Deep> = Vec::new();
+        loop {
+            let read = match first.last().copied() {
+                None => read(self).map(Some),
+                Some(deep) => (deep.build)(self, deep.table, deep.row).map(|()| None),
+            };
+            if let Some(deep) = self.deep.take() {
+                // Met again in reading itself: it shares itself, which no object held could
+                if first.iter().any(|other| (other.table, other.row) == (deep.table, deep.row)) {
+                    return Err(Fault);
+                }
+                first.push(deep);
+                continue;
+            }
+            match read? {
+                Some(value) => return Ok(value),
+                None => {
+                    first.pop();
+                }
+            }
+        }
     }
 }
 

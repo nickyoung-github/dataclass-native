@@ -38,6 +38,8 @@ _SECOND = dt.timedelta(seconds=1)
 _DAY_MICROSECONDS = 86_400_000_000
 # As deeply as what is read may be nested
 _MAX_DEPTH = 256
+# How many shared objects one is read within, before it is read first: so that reading is not too deeply nested
+_MAX_SHARED = 64
 _BYTE = s.Int(8, signed=False)
 
 
@@ -51,10 +53,15 @@ class _Writer:
     def __init__(self):
         self.tables: dict[str, list[bytes]] = {}
         """By tag, in the order first used: the objects, as written"""
-        self.references: dict[int, tuple[int, int]] = {}
-        """By id of a shared object, the index of its table and its row"""
-        self.shared: list[Any] = []
-        """The shared objects, kept so that no other object comes to have an id of theirs"""
+        self.references: dict[int, int] = {}
+        """By id of a shared object, which of the shared objects it is"""
+        self.shared: list[tuple[Any, _Encode, tuple[int, int]]] = []
+        """The shared objects, in the order met: each with what writes it, and its reference. Kept, so that no other
+        object comes to have an id of theirs"""
+        self.writing: int | None = None
+        """Which of them is being written, if one is"""
+        self.holds: list[tuple[int, int]] = []
+        """Each pair of them of which the first holds the second"""
         self.depth = 0
         """How many objects which are not frozen what is being written is within"""
 
@@ -66,9 +73,37 @@ class _Reader:
         self.tables = tables
         self.objects: dict[tuple[int, int], Any] = {}
         """By reference, the objects read so far: _READING while one is being read"""
+        self.depth = 0
+        """How many shared objects what is being read is within"""
 
 
 _READING = object()
+
+
+class _Deep(Exception):
+    """A shared object is within too many others to be read within them: it is to be read first, by read"""
+
+    def __init__(self, reference: tuple[Any, ...], read: Callable[[], Any]):
+        self.reference = reference
+        self.read = read
+
+
+def _shallowly[T](read: Callable[[], T]) -> T:
+    """What read gives, however many shared objects are within one another: each which is within too many is read
+    first, and then what was reading it again"""
+    first: list[_Deep] = []
+    while True:
+        try:
+            if not first:
+                return read()
+            first[-1].read()
+            first.pop()
+        except _Deep as deep:
+            # Met again in reading itself: it shares itself, which no object written could
+            if any(deep.reference == other.reference for other in first):
+                raise _Invalid from None
+            first.append(deep)
+
 
 type _Encode = Callable[[Any, bytearray, _Writer], None]
 type _Decode = Callable[[Any, _Reader], Any]
@@ -140,6 +175,15 @@ def write(value: Any, tp: Any = None) -> bytes:
     if not bundled:
         return bytes(root)
 
+    # Each shared object after what first met it, not within it: so however many are within one another
+    for index, (shared, encode, (table, row)) in enumerate(writer.shared):
+        writer.writing = index
+        written = bytearray()
+        encode(shared, written, writer)
+        list(writer.tables.values())[table][row] = bytes(written)
+    if _looped(len(writer.shared), writer.holds):
+        raise ValueError("An object which holds itself cannot be written")
+
     out = bytearray()
     m.pack_map(out, 2)
     m.pack_str(out, "root")
@@ -163,7 +207,7 @@ def read(tp: Any, data: bytes) -> Any:
     try:
         if bundled:
             wire, reader = _unbundle(wire)
-        return decode(wire, reader)
+        return _shallowly(lambda: decode(wire, reader))
     except _Invalid:
         raise ValueError(
             f"The data is not a {_name(tp)}, as written: {_brief(wire)}"
@@ -177,6 +221,24 @@ def _name(tp: Any) -> str:
 def _brief(wire: Any) -> str:
     text = repr(wire)
     return text if len(text) <= 80 else f"{text[:77]}..."
+
+
+def _looped(count: int, holds: list[tuple[int, int]]) -> bool:
+    """Whether any of a number of objects holds itself, directly or through others, given each pair of them of which
+    the first holds the second: as only an object which is not frozen may"""
+    held: list[list[int]] = [[] for _ in range(count)]
+    holders = [0] * count
+    for holder, shared in holds:
+        held[holder].append(shared)
+        holders[shared] += 1
+    # Those which nothing holds, then those held only by them, and so on: which leaves those which hold themselves
+    free = [index for index in range(count) if not holders[index]]
+    for index in free:
+        for shared in held[index]:
+            holders[shared] -= 1
+            if not holders[shared]:
+                free.append(shared)
+    return len(free) < count
 
 
 def _unbundle(wire: Any) -> tuple[Any, _Reader]:
@@ -407,21 +469,17 @@ def _encoder(t: s.Type) -> _Encode:
             codec = _codec(cls)
             if type(value) is not cls:
                 raise _Invalid
-            reference = writer.references.get(id(value))
-            if reference is None:
+            index = writer.references.get(id(value))
+            if index is None:
+                # Its row is taken now, and it is written once what met it has been
                 rows = writer.tables.setdefault(codec.tag, [])
                 reference = (list(writer.tables).index(codec.tag), len(rows))
-                writer.references[id(value)] = reference
-                writer.shared.append(value)
-                # Its row is taken before it is written, as it may share objects of its own type
                 rows.append(b"")
-                row = bytearray()
-                codec.encode(value, row, writer)
-                rows[reference[1]] = bytes(row)
-            elif not writer.tables[codec.tag][reference[1]]:
-                # Still being written: which only an object that is not frozen may come to be
-                raise ValueError("An object which holds itself cannot be written")
-            m.pack_ext(out, REF, struct.pack(">II", *reference))
+                index = writer.references[id(value)] = len(writer.shared)
+                writer.shared.append((value, codec.encode, reference))
+            if writer.writing is not None:
+                writer.holds.append((writer.writing, index))
+            m.pack_ext(out, REF, struct.pack(">II", *writer.shared[index][2]))
 
         return share
 
@@ -665,9 +723,19 @@ def _decoder(t: s.Type) -> _Decode:
             reference = struct.unpack(">II", wire.data)
             obj = reader.objects.get(reference)
             if obj is None:
+                if reader.depth == _MAX_SHARED:
+                    raise _Deep(reference, lambda: shared(wire, reader))
                 reader.objects[reference] = _READING
-                row = reader.tables[reference[0]][1][reference[1]]
-                obj = reader.objects[reference] = codec.decode(row, reader)
+                reader.depth += 1
+                try:
+                    row = reader.tables[reference[0]][1][reference[1]]
+                    obj = reader.objects[reference] = codec.decode(row, reader)
+                except BaseException:
+                    # Not read, e.g. as what it shares is to be read first
+                    del reader.objects[reference]
+                    raise
+                finally:
+                    reader.depth -= 1
             elif obj is _READING:
                 # It shares itself, which no object written could
                 raise _Invalid

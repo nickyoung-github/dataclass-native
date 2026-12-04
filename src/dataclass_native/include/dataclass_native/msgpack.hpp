@@ -49,6 +49,17 @@ namespace dataclass_native::msgpack
         {
         };
 
+        class Reader;
+
+        // Thrown where a shared object is within too many others to be read within them. Caught by what reads the
+        // whole value, which reads it first: and then what was reading it again
+        struct Deep
+        {
+            std::uint32_t table;
+            std::uint32_t row;
+            void (*read)(Reader&, std::uint32_t, std::uint32_t);
+        };
+
         // The kinds of msgpack value by which the members of a plain union are told apart
         enum class Kind
         {
@@ -69,6 +80,8 @@ namespace dataclass_native::msgpack
         // A reference to a shared object: the index of its table, and its row in it
         inline constexpr std::int8_t reference_type = 1;
         inline constexpr int max_depth = 256;
+        // How many shared objects one is read within, before it is read first: so that reading is not too deeply nested
+        inline constexpr int max_sharing = 64;
         inline constexpr std::int64_t day_microseconds = 86'400'000'000;
 
         [[noreturn]] inline void truncated()
@@ -119,15 +132,33 @@ namespace dataclass_native::msgpack
             {
                 std::string_view tag;
                 std::vector<Bytes> rows;
-                // By the address of each object, its row
+                // By the address of each object, which of the shared objects it is
                 std::unordered_map<const void*, std::uint32_t> index;
             };
+
+            // A shared object, which has its row: and is written once what met it has been
+            struct Shared
+            {
+                std::uint32_t table;
+                std::uint32_t row;
+                const void* object;
+                void (*write)(Writer&, const void*);
+            };
+
+            static constexpr std::uint32_t none = 0xFFFFFFFF;
 
             Bytes out;
             // How many objects which are not frozen what is being written is within
             int depth = 0;
             // In the order first used
             std::vector<Table> tables;
+            // In the order met
+            std::vector<Shared> shared;
+            // Which of them is being written, if one is: and each pair of them of which the first holds the second
+            std::uint32_t writing = none;
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> holds;
+            // Whether any is of a class which is not frozen: as only then may one hold itself
+            bool may_loop = false;
 
             void byte(unsigned value)
             {
@@ -289,6 +320,8 @@ namespace dataclass_native::msgpack
             const std::uint8_t* end;
             int depth = 0;
             std::vector<Table> tables;
+            // How many shared objects what is being read is within
+            int sharing = 0;
 
             Reader(const std::uint8_t* at, const std::uint8_t* end) : at(at), end(end)
             {
@@ -1170,26 +1203,29 @@ namespace dataclass_native::msgpack
                     throw Error("An empty Shared cannot be written");
 
                 const std::uint32_t table = writer.table(Reflect<T>::tag);
-                const auto next = static_cast<std::uint32_t>(writer.tables[table].rows.size());
+                const auto next = static_cast<std::uint32_t>(writer.shared.size());
                 const auto [found, added] = writer.tables[table].index.emplace(value.get(), next);
-                const std::uint32_t row = found->second;
                 if (added)
                 {
-                    // Its row is taken before it is written, as it may share objects of its own class
+                    // Its row is taken now, and it is written once what met it has been
+                    const auto row = static_cast<std::uint32_t>(writer.tables[table].rows.size());
                     writer.tables[table].rows.emplace_back();
-                    Bytes rest = std::exchange(writer.out, {});
-                    Codec<T>::write(writer, *value);
-                    writer.tables[table].rows[row] = std::exchange(writer.out, std::move(rest));
+                    writer.shared.push_back({table, row, value.get(), &ReferenceCodec::write_shared});
+                    if constexpr (!std::is_same_v<H, Shared<T>>)
+                        writer.may_loop = true;
                 }
-                else if (writer.tables[table].rows[row].empty())
-                {
-                    // Still being written: which only an object that is not frozen may come to be
-                    throw Error("An object which holds itself cannot be written");
-                }
+                if (writer.writing != Writer::none)
+                    writer.holds.emplace_back(writer.writing, found->second);
 
                 writer.extension(reference_type, 8);
                 writer.big_endian(table);
-                writer.big_endian(row);
+                writer.big_endian(writer.shared[found->second].row);
+            }
+
+            // Itself, not a reference to it
+            static void write_shared(Writer& writer, const void* object)
+            {
+                Codec<T>::write(writer, *static_cast<const T*>(object));
             }
 
             static H read(Reader& reader)
@@ -1200,15 +1236,40 @@ namespace dataclass_native::msgpack
 
                 if (!reader.tables[table].rows[row].object)
                 {
-                    // An object which shares itself, which no object written could
-                    if (std::exchange(reader.tables[table].rows[row].reading, true))
-                        throw Mismatch{};
-                    const std::uint8_t* rest = std::exchange(reader.at, reader.tables[table].rows[row].at);
-                    auto object = std::make_shared<T>(Codec<T>::read(reader));
-                    reader.at = rest;
-                    reader.tables[table].rows[row].object = std::move(object);
+                    // Within too many others to be read within them: it is read first
+                    if (reader.sharing == max_sharing)
+                        throw Deep{table, row, &ReferenceCodec::read_shared};
+                    read_shared(reader, table, row);
                 }
                 return H(std::static_pointer_cast<T>(reader.tables[table].rows[row].object));
+            }
+
+            // Itself, where it is written, leaving the reader where it was
+            static void read_shared(Reader& reader, std::uint32_t table, std::uint32_t row)
+            {
+                // An object which shares itself, which no object written could
+                if (std::exchange(reader.tables[table].rows[row].reading, true))
+                    throw Mismatch{};
+                const std::uint8_t* rest = std::exchange(reader.at, reader.tables[table].rows[row].at);
+                // It is nested in nothing
+                const int depth = std::exchange(reader.depth, 0);
+                ++reader.sharing;
+                try
+                {
+                    reader.tables[table].rows[row].object = std::make_shared<T>(Codec<T>::read(reader));
+                }
+                catch (...)
+                {
+                    // Not read, e.g. as what it shares is to be read first
+                    reader.tables[table].rows[row].reading = false;
+                    --reader.sharing;
+                    reader.depth = depth;
+                    reader.at = rest;
+                    throw;
+                }
+                --reader.sharing;
+                reader.depth = depth;
+                reader.at = rest;
             }
         };
 
@@ -1454,6 +1515,17 @@ namespace dataclass_native::msgpack
         writer.map(2);
         writer.str("root");
         detail::Codec<T>::write(writer, value);
+        // Each shared object after what first met it, not within it: so however many are within one another
+        for (std::uint32_t index = 0; index != writer.shared.size(); ++index)
+        {
+            const detail::Writer::Shared shared = writer.shared[index];
+            writer.writing = index;
+            Bytes rest = std::exchange(writer.out, {});
+            shared.write(writer, shared.object);
+            writer.tables[shared.table].rows[shared.row] = std::exchange(writer.out, std::move(rest));
+        }
+        if (writer.may_loop && dataclass_native::detail::looped(writer.shared.size(), writer.holds))
+            throw Error("An object which holds itself cannot be written");
         writer.str("shared");
         writer.array(writer.tables.size());
         for (std::size_t table = 0; table != writer.tables.size(); ++table)
@@ -1518,8 +1590,30 @@ namespace dataclass_native::msgpack
             if (!root || !shared)
                 throw detail::Mismatch{};
 
-            reader.at = root;
-            return detail::Codec<T>::read(reader);
+            // Each shared object which is within too many others is read first, and then what was reading it again
+            std::vector<detail::Deep> first;
+            for (;;)
+            {
+                try
+                {
+                    if (first.empty())
+                    {
+                        reader.at = root;
+                        return detail::Codec<T>::read(reader);
+                    }
+                    const detail::Deep deep = first.back();
+                    deep.read(reader, deep.table, deep.row);
+                    first.pop_back();
+                }
+                catch (const detail::Deep& deep)
+                {
+                    // Met again in reading itself: it shares itself, which no object written could
+                    for (const detail::Deep& other : first)
+                        if (other.table == deep.table && other.row == deep.row)
+                            throw detail::Mismatch{};
+                    first.push_back(deep);
+                }
+            }
         }
         catch (const detail::Mismatch&)
         {

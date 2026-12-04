@@ -324,6 +324,59 @@ def test_shared_is_written_once():
             writing([looped])
 
 
+def _depth(member: Member | None) -> int:
+    depth = 0
+    while member is not None:
+        depth, member = depth + 1, member.sponsor
+    return depth
+
+
+def test_shared_however_many_are_within_one_another():
+    # Rows are in the order met: an object's own shared objects after those of what met it
+    account = Account(_customer(), members=(Member("a", Member("c")), Member("b")))
+    tag = "schemas.mutable.Member"
+    rows = dict(unpack(to_msgpack(account))["shared"])[tag]
+    assert [row["name"] for row in rows] == ["a", "b", "c"]
+    assert write(account) == to_msgpack(account)
+    tables = to_arrow([account])
+    assert [row["name"] for row in tables.shared[tag].to_pylist()] == ["a", "b", "c"]
+    assert (
+        write_arrow([account]).shared[tag].to_pylist() == tables.shared[tag].to_pylist()
+    )
+
+    # More than could be written, or read, each within the last
+    member = Member("0")
+    for index in range(1, 1000):
+        member = Member(str(index), member)
+    data = to_msgpack(member)
+    assert write(member) == data
+    for reading in (from_msgpack, read):
+        result = reading(Member, data)
+        assert _depth(result) == 1000 and result.name == "999"
+    account = Account(_customer(), members=(member,))
+    tables = to_arrow([account])
+    assert tables.shared[tag].num_rows == 1000
+    assert (
+        write_arrow([account]).shared[tag].to_pylist() == tables.shared[tag].to_pylist()
+    )
+    for reading in (from_arrow, read_arrow):
+        (result,) = reading(Account, tables)
+        assert _depth(result.members[0]) == 1000
+
+    # One which holds itself through as many is not written
+    last = member
+    while last.sponsor is not None:
+        last = last.sponsor
+    last.sponsor = member
+    for writing in (to_msgpack, write):
+        with pytest.raises(ValueError, match="An object which holds itself"):
+            writing(member)
+    for writing in (to_arrow, write_arrow):
+        with pytest.raises(ValueError, match="An object which holds itself"):
+            writing([account])
+    last.sponsor = None
+
+
 def test_pydantic_dataclass():
     made: Any = {"count": "3"}
     checked = Checked(**made)
