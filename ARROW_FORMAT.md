@@ -73,6 +73,8 @@ however deeply. Which classes those are is known from the schema, so each has a 
 - An object is a row once however many fields share it, across all the rows of the root. Objects are the same by
   identity, not by value. Reading gives back one object for each row, so what was shared still is.
 - A shared object's own `Shared` fields are rows too, of any of the tables, its own included.
+- One of a class which is not frozen is shared likewise. It may have been set to hold itself, directly or through
+  others: it is then not written, as it could not be read.
 - A root object is not a row of its class's shared table, even if that class is shared elsewhere: the root is a
   table of its own.
 - `Shared[A | B]` is a union as any other: a struct of a row in the table of `A` and one in the table of `B`, of

@@ -85,6 +85,7 @@ it is wrong, not missing.
 | `Mapping[K, V]` | `Map` | `std::map<K, V>` | `BTreeMap<K, V>` |
 | `A \| B`, `DiscriminatedUnion[A, B]` | `Union` | `std::variant<A, B>`, `dataclass_native::DiscriminatedUnion<A, B>` | an `enum` of its own, named for its class and field |
 | `Shared[A]` | `Shared` | `dataclass_native::Shared<A>` | `dataclass_native::Shared<A>` (`Arc<A>`) |
+| `Shared[A]`, `A` not frozen | `Shared`, of one which is `mutable` | `dataclass_native::SharedMutable<A>` | `dataclass_native::SharedMutable<A>` |
 | (recursion) | `Indirect` | `dataclass_native::Indirect<A>` | `dataclass_native::Indirect<A>` (a `Box<A>`, or empty) |
 
 - `list`, `dict` and `set` are rejected, with a suggested immutable alternative.
@@ -133,12 +134,13 @@ it is wrong, not missing.
 - `Shared` applies to each member of a union: `Shared[A | B]` is `Shared[A] | Shared[B]`. What is shared is a
   particular `A`, which another `Shared[A]` field may also hold.
 - `Shared` applies only to `@native` classes (and unions or optionals of them).
-- `Shared` says nothing more of a class which is not frozen: that is held by reference as it is, and is still
-  written wherever it is held. So what is annotated for another's purposes, as pypersistable's `Reference` is, may
-  be of either kind.
-- Because only a frozen class is held as a `Shared`, a graph of shared objects alone can have no cycles: an immutable
-  object can't be changed after it is built to point back at its parent. An object which is not frozen may be set
-  to hold itself: see Limitations.
+- `Shared` says nothing more of how a class which is not frozen is held: that is by reference as it is. But it is
+  then written as any `Shared` object is, once, and so read back as one object: natively a
+  `dataclass_native::SharedMutable<A>`, which is a `Mutable<A>` in all else. Without it, it is written wherever it
+  is held. So what is annotated for another's purposes, as pypersistable's `Reference` is, may be of either kind.
+- A graph of frozen objects alone can have no cycles: an immutable object can't be changed after it is built to
+  point back at its parent. An object which is not frozen may be set to hold itself, through a `Shared` field or
+  not: see Limitations.
 - When serialised, `Shared` means "write separately, and refer to it" (see below).
 
 ### Recursion
@@ -456,9 +458,9 @@ what an object is made from, before the native class checks it.
 - Using these types from other extension modules requires the same nanobind ABI.
 - Generation imports the schema modules, so runs their code.
 - Built and tested in CI with gcc on Linux, clang on macOS and Visual Studio on Windows, not elsewhere.
-- An object which is not frozen, held more than once, is read back from msgpack or Arrow as an object for each time
-  it was held. One which holds itself, or is within more than 256 others, is not written: and in a bound mode one
-  which holds itself is never freed.
+- An object which is not frozen, held more than once other than by `Shared` fields, is read back from msgpack or
+  Arrow as an object for each time it was held. One which holds itself, or is within more than 256 others, is not
+  written: and in a bound mode one which holds itself is never freed.
 - Containers are immutable whatever holds them: a tuple, frozenset or Mapping is set whole. Lists which change in
   place would be views of the native container, not Python's `list`.
 

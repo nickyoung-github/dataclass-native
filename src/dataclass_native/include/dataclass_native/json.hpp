@@ -1619,6 +1619,23 @@ namespace dataclass_native::json
             }
         };
 
+        // As a Mutable, wherever it is held
+        template <class T>
+        struct Codec<SharedMutable<T>>
+        {
+            static constexpr unsigned kinds = Object;
+
+            static void write(Writer& writer, const SharedMutable<T>& value)
+            {
+                Codec<Mutable<T>>::write(writer, value);
+            }
+
+            static SharedMutable<T> read(Reader& reader)
+            {
+                return SharedMutable<T>(Codec<Mutable<T>>::read(reader));
+            }
+        };
+
         // As an object of each field's name and value
         template <Struct T>
         struct Codec<T>

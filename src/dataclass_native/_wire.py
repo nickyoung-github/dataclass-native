@@ -418,6 +418,9 @@ def _encoder(t: s.Type) -> _Encode:
                 row = bytearray()
                 codec.encode(value, row, writer)
                 rows[reference[1]] = bytes(row)
+            elif not writer.tables[codec.tag][reference[1]]:
+                # Still being written: which only an object that is not frozen may come to be
+                raise ValueError("An object which holds itself cannot be written")
             m.pack_ext(out, REF, struct.pack(">II", *reference))
 
         return share

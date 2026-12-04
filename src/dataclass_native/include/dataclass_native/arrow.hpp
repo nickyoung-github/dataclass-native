@@ -1156,6 +1156,8 @@ namespace dataclass_native::arrow
         {
             std::vector<const T*> objects;
             std::unordered_map<const T*, std::uint32_t> rows;
+            // Those whose own shared objects are still being found
+            std::vector<bool> discovering;
 
             SharedObjects() : SharedBase(Reflect<T>::tag)
             {
@@ -1170,27 +1172,35 @@ namespace dataclass_native::arrow
             }
         };
 
-        // As the row of its T, in the table of T's class
-        template <class T>
-        struct Column<Shared<T>> : Fixed<std::uint32_t>
+        // As the row of its T, in the table of T's class. H holds it: a Shared, or a SharedMutable
+        template <class H, class T>
+        struct ReferenceColumn : Fixed<std::uint32_t>
         {
             SharedObjects<T>* table = nullptr;
 
-            static void discover(const Shared<T>& value, Writer& writer)
+            static void discover(const H& value, Writer& writer)
             {
                 if (!value)
                     throw Error("An empty Shared cannot be held");
                 auto& table = writer.table<SharedObjects<T>>(Reflect<T>::tag);
-                const auto row = static_cast<std::uint32_t>(table.objects.size());
-                if (table.rows.emplace(value.get(), row).second)
+                const auto next = static_cast<std::uint32_t>(table.objects.size());
+                const auto [found, added] = table.rows.emplace(value.get(), next);
+                if (added)
                 {
                     // Its row is taken before what it shares is found, as that may be of its own class
                     table.objects.push_back(value.get());
+                    table.discovering.push_back(true);
                     Column<T>::discover(*value, writer);
+                    table.discovering[next] = false;
+                }
+                else if (table.discovering[found->second])
+                {
+                    // Which only an object that is not frozen may come to be
+                    throw Error("An object which holds itself cannot be written");
                 }
             }
 
-            void append(const Shared<T>& value, Writer& writer)
+            void append(const H& value, Writer& writer)
             {
                 if (!table)
                     table = &writer.table<SharedObjects<T>>(Reflect<T>::tag);
@@ -1201,6 +1211,17 @@ namespace dataclass_native::arrow
             {
                 return make_schema("I", name, {}, flags, metadata(shared_key, Reflect<T>::tag));
             }
+        };
+
+        template <class T>
+        struct Column<Shared<T>> : ReferenceColumn<Shared<T>, T>
+        {
+        };
+
+        // One which is not frozen, likewise
+        template <class T>
+        struct Column<SharedMutable<T>> : ReferenceColumn<SharedMutable<T>, T>
+        {
         };
 
         template <class... Ss>
@@ -1930,7 +1951,7 @@ namespace dataclass_native::arrow
         struct SharedRows : ReadBase
         {
             View<T> view;
-            std::vector<std::shared_ptr<const T>> objects;
+            std::vector<std::shared_ptr<T>> objects;
             std::vector<bool> reading;
 
             SharedRows(const ArrowSchema& schema, const ArrowArray& array)
@@ -1941,16 +1962,17 @@ namespace dataclass_native::arrow
             }
         };
 
-        template <class T>
-        struct View<Shared<T>> : Slots
+        // H holds the T of a row: a Shared, or a SharedMutable
+        template <class H, class T>
+        struct ReferenceView : Slots
         {
-            View(const ArrowSchema& schema, const ArrowArray& array) : Slots{&checked(schema, array, 2, 0)}
+            ReferenceView(const ArrowSchema& schema, const ArrowArray& array) : Slots{&checked(schema, array, 2, 0)}
             {
                 if (!has_format(schema, "I"))
                     unsupported();
             }
 
-            Shared<T> get(std::int64_t index, Reader& reader) const
+            H get(std::int64_t index, Reader& reader) const
             {
                 const auto row = value_at<std::uint32_t>(*array, 1, array->offset + index);
                 auto& table = reader.table<SharedRows<T>>(Reflect<T>::tag);
@@ -1962,10 +1984,22 @@ namespace dataclass_native::arrow
                     if (table.reading[row])
                         invalid();
                     table.reading[row] = true;
-                    table.objects[row] = std::make_shared<const T>(element(table.view, row, reader));
+                    table.objects[row] = std::make_shared<T>(element(table.view, row, reader));
                 }
-                return Shared<T>(table.objects[row]);
+                return H(table.objects[row]);
             }
+        };
+
+        template <class T>
+        struct View<Shared<T>> : ReferenceView<Shared<T>, T>
+        {
+            using ReferenceView<Shared<T>, T>::ReferenceView;
+        };
+
+        template <class T>
+        struct View<SharedMutable<T>> : ReferenceView<SharedMutable<T>, T>
+        {
+            using ReferenceView<SharedMutable<T>, T>::ReferenceView;
         };
     } // namespace detail
 

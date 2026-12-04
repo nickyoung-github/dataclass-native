@@ -4,7 +4,7 @@
 //! which says what kind of value is next, as JSON does.
 
 use crate::{
-    date_of, days_of, Array, Bytes, Date, DateTime, Decimal, Indirect, Mutable, MutableArray, NaiveDateTime, Ordered,
+    date_of, days_of, Array, Bytes, Date, DateTime, Decimal, Indirect, Mutable, MutableArray, NaiveDateTime, Ordered, SharedMutable,
     TimeDelta, TimeOfDay, Uuid,
 };
 pub use serde;
@@ -111,6 +111,7 @@ serde_by_form!(
     [const PLACES: u32] Decimal<PLACES>,
     [T: Form] Indirect<T>,
     [T: Form] Mutable<T>,
+    [T: Form] SharedMutable<T>,
     [T: Numbers, const N: usize] Array<T, N>,
     [T: Numbers, const N: usize] MutableArray<T, N>,
 );
@@ -804,6 +805,17 @@ impl<T: Form> Form for Mutable<T> {
 
     fn de<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         T::de(deserializer).map(Mutable::new)
+    }
+}
+
+/// As a Mutable, wherever it is held
+impl<T: Form> Form for SharedMutable<T> {
+    fn ser<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Mutable::ser(self, serializer)
+    }
+
+    fn de<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Mutable::de(deserializer).map(SharedMutable::from)
     }
 }
 

@@ -295,6 +295,38 @@ impl<T: PartialEq> PartialEq for Mutable<T> {
     }
 }
 
+/// A Mutable which a Shared field holds: one in all else, but written once, in the table of its class, so that what
+/// was one object is one when read
+#[derive(Debug, Default, PartialEq)]
+pub struct SharedMutable<T>(Mutable<T>);
+
+impl<T> SharedMutable<T> {
+    pub fn new(value: T) -> Self {
+        Self(Mutable::new(value))
+    }
+}
+
+impl<T> From<Mutable<T>> for SharedMutable<T> {
+    fn from(value: Mutable<T>) -> Self {
+        Self(value)
+    }
+}
+
+impl<T> std::ops::Deref for SharedMutable<T> {
+    type Target = Mutable<T>;
+
+    fn deref(&self) -> &Mutable<T> {
+        &self.0
+    }
+}
+
+/// Another holder of the same object, not a copy of it
+impl<T> Clone for SharedMutable<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
 /// A numpy array of numbers, of N dimensions: immutable, and shared rather than copied. Compared by value. Its
 /// numbers are held with the last of its dimensions varying fastest, as numpy's C order.
 #[derive(Debug, Clone, PartialEq)]

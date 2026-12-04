@@ -519,7 +519,9 @@ def _float(t: s.Float) -> tuple[Callable[[Any], Any], Callable[[Any], float]]:
 def _plain(t: s.Type, where: str) -> _Plain:
     """Makes a value of the type plain, raising _Invalid if it is not one"""
     if cls := _struct_class(t):
-        if isinstance(t, s.StructRef) and t.mutable:
+        # Also if Shared, as JSON has no references: it is written wherever it is held
+        held = t.target if isinstance(t, s.Shared) else t
+        if isinstance(held, s.StructRef) and held.mutable:
 
             def nested(value: Any, depth: int) -> Any:
                 # Which only an object that is not frozen may do

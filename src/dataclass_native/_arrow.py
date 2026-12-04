@@ -498,6 +498,9 @@ def _plain(t: s.Type) -> _Plain:
                 # Its row is taken before it is written, as it may share objects of its own class
                 rows.append(None)
                 rows[row] = codec.plain(value, writer)
+            elif writer.tables[codec.tag][row] is None:
+                # Still being written: which only an object that is not frozen may come to be
+                raise ValueError("An object which holds itself cannot be written")
             return row
 
         return share

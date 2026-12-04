@@ -89,6 +89,8 @@ value: such a type is always a bundle, even when nothing happens to be shared.
   identity, not by value: two equal objects which are not the same object are written twice. Reading gives back
   one object for each row, so what was shared still is.
 - A shared object is written as its class is anywhere else, and may itself hold references, into any table.
+- One of a class which is not frozen is shared likewise. It may have been set to hold itself, directly or through
+  others: it is then not written, as it could not be read.
 - Tables are in the order in which their classes are first met, and rows in the order in which their objects are,
   in writing the root: fields in order, a shared object's own fields when it is first met.
 - `Shared[A | B]` is a plain union though both members are classes, as a reference names its table, and so its

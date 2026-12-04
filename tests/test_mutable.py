@@ -10,7 +10,17 @@ from typing import Any
 import numpy as np
 import pydantic
 import pytest
-from schemas.mutable import Address, Basket, Checked, Customer, Node, Order, Path
+from schemas.mutable import (
+    Account,
+    Address,
+    Basket,
+    Checked,
+    Customer,
+    Member,
+    Node,
+    Order,
+    Path,
+)
 
 from dataclass_native import (
     DiscriminatedUnion,
@@ -82,11 +92,12 @@ def test_schema():
     assert schema_hash(customer) != schema_hash(replace(customer, mutable=False))
     shared = s.Shared(s.StructRef(Address.__module__, "Address", Address))
     assert resolve(Shared[Address], "x") == shared
-    # One which is not frozen is held by reference as it is, so Shared says nothing more of it
-    assert resolve(Shared[Customer], "x") == held == resolve(Customer, "x")
-    assert resolve(Shared[Customer] | None, "x") == s.Optional(held)
+    # One which is not frozen is held by reference as it is: Shared says that it is written once too
+    assert resolve(Customer, "x") == held
+    assert resolve(Shared[Customer], "x") == s.Shared(held)
+    assert resolve(Shared[Customer] | None, "x") == s.Optional(s.Shared(held))
     assert resolve(Shared[DiscriminatedUnion[Address, Customer]], "x") == s.Union(
-        (shared, held), discriminated=True
+        (shared, s.Shared(held)), discriminated=True
     )
 
 
@@ -258,6 +269,59 @@ def test_arrow():
     customers = (customer, _customer("bob"))
     assert from_arrow(Customer, to_arrow(customers)) == customers
     assert read_arrow(Customer, write_arrow(customers)) == customers
+
+
+def test_shared_is_written_once():
+    ann, bob = _customer(), _customer("bob")
+    member = Member("a", Member("b"))
+    account = Account(ann, ann, (ann, bob), ann, (member, member.sponsor))  # pyright: ignore[reportArgumentType]
+
+    data = to_msgpack(account)
+    assert [(tag, len(rows)) for tag, rows in unpack(data)["shared"]] == [
+        ("schemas.mutable.Customer", 2),
+        ("schemas.mutable.Member", 2),
+    ]
+    assert write(account) == data
+    for reading in (from_msgpack, read):
+        result = reading(Account, data)
+        assert result == account and result.owner is not ann
+        # What was one object is one, as it is of a class which is frozen
+        assert result.owner is result.joint is result.others[0] is result.either
+        assert result.others[1] is not result.owner
+        assert result.members[0].sponsor is result.members[1]
+        result.owner.name = "amy"
+        assert result.others[0].name == "amy" and ann.name == "ann"
+
+    accounts = (account, Account(bob))
+    tables = to_arrow(accounts)
+    assert {tag: table.num_rows for tag, table in tables.shared.items()} == {
+        "schemas.mutable.Customer": 2,
+        "schemas.mutable.Address": 0,
+        "schemas.mutable.Member": 2,
+    }
+    reference = write_arrow(accounts)
+    assert reference.root.to_pylist() == tables.root.to_pylist()
+    for tag, table in tables.shared.items():
+        assert reference.shared[tag].to_pylist() == table.to_pylist()
+    for reading in (from_arrow, read_arrow):
+        result = reading(Account, tables)
+        assert result == accounts
+        assert result[0].owner is result[0].joint is result[0].others[0]
+        # Across the objects read
+        assert result[1].owner is result[0].others[1]
+        result[1].owner.age = 99
+        assert result[0].others[1].age == 99
+
+    # One which holds itself, as only an object which is not frozen may, is not written
+    assert member.sponsor is not None
+    member.sponsor.sponsor = member
+    looped = Account(ann, members=(member,))
+    for writing in (to_msgpack, write):
+        with pytest.raises(ValueError, match="An object which holds itself"):
+            writing(looped)
+    for writing in (to_arrow, write_arrow):
+        with pytest.raises(ValueError, match="An object which holds itself"):
+            writing([looped])
 
 
 def test_pydantic_dataclass():
