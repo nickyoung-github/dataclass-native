@@ -127,12 +127,14 @@ namespace dataclass_native::arrow
         std::vector<std::pair<std::string_view, Table>> shared;
     };
 
-    // A table of shared objects which is to be read
+    // A table of shared objects which is to be read: and those of its rows which have been, each where its row is,
+    // or empty where that is to be read. The table may be null, if the object of each row referred to is given
     struct SharedTable
     {
         std::string_view tag;
         const ArrowSchema* schema;
         const ArrowArray* array;
+        std::span<const std::shared_ptr<void>> objects = {};
     };
 
     inline constexpr std::string_view tag_key = "dataclass_native:tag";
@@ -1358,7 +1360,7 @@ namespace dataclass_native::arrow
                 for (const SharedTable& given : shared)
                     if (given.tag == tag)
                     {
-                        tables.push_back(std::make_unique<S>(*given.schema, *given.array));
+                        tables.push_back(std::make_unique<S>(given));
                         return static_cast<S&>(*tables.back());
                     }
                 invalid();
@@ -1985,15 +1987,22 @@ namespace dataclass_native::arrow
         template <class T>
         struct SharedRows : ReadBase
         {
-            View<T> view;
+            // Of the table, if there is one
+            std::optional<View<T>> view;
             std::vector<std::shared_ptr<T>> objects;
             std::vector<bool> reading;
 
-            SharedRows(const ArrowSchema& schema, const ArrowArray& array)
-                : view(schema, array), objects(static_cast<std::size_t>(array.length)),
-                  reading(static_cast<std::size_t>(array.length))
+            explicit SharedRows(const SharedTable& table)
             {
                 tag = Reflect<T>::tag;
+                if (table.schema && table.array)
+                    view.emplace(*table.schema, *table.array);
+                const std::size_t rows = view ? static_cast<std::size_t>(table.array->length) : 0;
+                objects.resize(std::max(rows, table.objects.size()));
+                reading.resize(objects.size());
+                // Those given, which are of this class: as whoever gave them saw to
+                for (std::size_t row = 0; row != table.objects.size(); ++row)
+                    objects[row] = std::static_pointer_cast<T>(table.objects[row]);
             }
         };
 
@@ -2026,14 +2035,14 @@ namespace dataclass_native::arrow
             static void read_shared(Reader& reader, std::uint32_t row)
             {
                 auto& table = reader.table<SharedRows<T>>(Reflect<T>::tag);
-                // An object which shares itself, which no object held could
-                if (table.reading[row])
+                // An object which shares itself, which no object held could: or one of no table, which is not given
+                if (table.reading[row] || !table.view || row >= static_cast<std::uint64_t>(table.view->array->length))
                     invalid();
                 table.reading[row] = true;
                 ++reader.sharing;
                 try
                 {
-                    table.objects[row] = std::make_shared<T>(element(table.view, row, reader));
+                    table.objects[row] = std::make_shared<T>(element(*table.view, row, reader));
                 }
                 catch (...)
                 {

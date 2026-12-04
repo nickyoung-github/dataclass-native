@@ -957,10 +957,11 @@ pub fn from_json<T: json::Form>(of: &str, data: &[u8]) -> PyResult<T> {
 /// `__from_arrow__`, which dataclass_native's to_arrow and from_arrow call. A table is given as the capsules of the
 /// Arrow PyCapsule interface, of its schema and of its array, which pyarrow imports and exports without copying
 #[cfg(feature = "arrow")]
-pub use held_in_arrow::{from_arrow, to_arrow};
+pub use held_in_arrow::{erased_changing, erased_frozen, from_arrow, to_arrow, Erase};
 
 #[cfg(feature = "arrow")]
 mod held_in_arrow {
+    use super::{Changing, Frozen};
     use crate::arrow::arrow_array::ffi::{from_ffi, FFI_ArrowArray, FFI_ArrowSchema};
     use crate::arrow::arrow_array::{make_array, Array, ArrayRef, RecordBatch, StructArray};
     use crate::arrow::arrow_schema::DataType;
@@ -1052,12 +1053,29 @@ mod held_in_arrow {
         }))
     }
 
+    /// What a native object holds, as whatever shares it holds it
+    pub type Erase = for<'a, 'py> fn(&'a Bound<'py, PyAny>) -> PyResult<arrow::Object>;
+
+    /// Of the object of a class which is frozen
+    pub fn erased_frozen<T: Frozen>(value: &Bound<'_, PyAny>) -> PyResult<arrow::Object> {
+        Ok(T::unwrap(value)?.shared())
+    }
+
+    /// Of the object of a class which is not
+    pub fn erased_changing<T: Changing + Send + Sync + 'static>(value: &Bound<'_, PyAny>) -> PyResult<arrow::Object> {
+        Ok(T::unwrap(value)?.0)
+    }
+
     /// The structs which tables hold, given as their capsules: shared is of those of the objects they share, by
-    /// tag. None if the tables are not read, for whatever reason: Python then reads them, or says why not
+    /// tag, and given of the native objects which have been made of their rows, or None for each which has not:
+    /// which erase makes what is held of, by the tag of each class the structs may share. None if the tables are not
+    /// read, for whatever reason: Python then reads them, or says why not
     pub fn from_arrow<T: Table>(
         schema: &Bound<'_, PyAny>,
         array: &Bound<'_, PyAny>,
         shared: &Bound<'_, PyDict>,
+        given: &Bound<'_, PyDict>,
+        erase: &[(&str, Erase)],
     ) -> PyResult<Option<Vec<T>>> {
         let Some(root) = imported(schema, array)? else { return Ok(None) };
         let mut tables = Tables { root, shared: Vec::new() };
@@ -1066,6 +1084,17 @@ mod held_in_arrow {
             let Some(table) = imported(&schema, &array)? else { return Ok(None) };
             tables.shared.push((tag.extract()?, table));
         }
-        Ok(arrow::from_arrow(&tables).ok())
+        let mut objects = Vec::new();
+        for (tag, made) in given.iter() {
+            let tag: String = tag.extract()?;
+            let Some((_, erase)) = erase.iter().find(|(held, _)| *held == tag) else { return Ok(None) };
+            let mut held = Vec::new();
+            for object in made.try_iter()? {
+                let object = object?;
+                held.push(if object.is_none() { None } else { Some(erase(&object)?) });
+            }
+            objects.push((tag, held));
+        }
+        Ok(arrow::from_arrow_given(&tables, &objects).ok())
     }
 }

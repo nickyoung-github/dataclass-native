@@ -141,8 +141,15 @@ pub fn to_arrow<'a, T: Table>(values: impl IntoIterator<Item = &'a T>) -> Result
 
 /// The objects which Arrow tables hold
 pub fn from_arrow<T: Table>(tables: &Tables) -> Result<Vec<T>, Error> {
+    from_arrow_given(tables, &[])
+}
+
+/// As from_arrow, given by tag the objects which have been made of rows of the shared tables: each where its row is,
+/// as whatever shares it holds it, or None where that is to be read. One given is the object of its row, which is
+/// not read: so a table may be left out, if the object of each of its rows which is referred to is given
+pub fn from_arrow_given<T: Table>(tables: &Tables, objects: &[(String, Vec<Option<Object>>)]) -> Result<Vec<T>, Error> {
     let read = || -> Read<Vec<T>> {
-        let mut reading = Reading { given: &tables.shared, tables: Vec::new(), sharing: 0, deep: None };
+        let mut reading = Reading { given: &tables.shared, objects, tables: Vec::new(), sharing: 0, deep: None };
         T::shared(&mut reading)?;
         let rows: ArrayRef = Arc::new(StructArray::from(tables.root.clone()));
         let reader = T::reader(&rows)?;
@@ -161,7 +168,8 @@ fn table<T: Table>(builder: T::Builder) -> Result<RecordBatch, Error> {
     RecordBatch::try_new_with_options(schema, rows.columns().to_vec(), &options).map_err(|e| Error(e.to_string()))
 }
 
-type Object = Arc<dyn Any + Send + Sync>;
+/// A shared object, as whatever shares it holds it: an `Arc` of it, or of the `RwLock` of one which is not frozen
+pub type Object = Arc<dyn Any + Send + Sync>;
 
 struct Written {
     tag: &'static str,
@@ -271,14 +279,18 @@ enum Slot {
 
 struct Held {
     tag: &'static str,
-    /// The reader of its rows, as a struct: of the class it is of
-    reader: Rc<dyn Any>,
+    /// The reader of its rows, as a struct: of the class it is of. None if its table is not given
+    reader: Option<Rc<dyn Any>>,
+    /// How many rows its table has
+    held: usize,
     rows: Vec<Slot>,
 }
 
 /// The tables of the objects which are shared by what is being read, and those which have been read
 pub struct Reading<'a> {
     given: &'a [(String, RecordBatch)],
+    /// By tag, the objects which have been made of rows
+    objects: &'a [(String, Vec<Option<Object>>)],
     tables: Vec<Held>,
     /// How many shared objects what is being read is within
     sharing: usize,
@@ -309,12 +321,29 @@ fn build_mutable<T: Table + Record>(reading: &mut Reading<'_>, table: usize, row
 
 impl Sharing for Reading<'_> {
     fn class<T: Table + Record>(&mut self) -> Read<()> {
-        // One which is not given is not referred to, or what refers to it is not read
-        let Some((_, rows)) = self.given.iter().find(|(tag, _)| tag == <T as Table>::TAG) else { return Ok(()) };
-        let array: ArrayRef = Arc::new(StructArray::from(rows.clone()));
-        let reader: Rc<dyn Any> = Rc::new(T::reader(&array)?);
-        let slots = (0..rows.num_rows()).map(|_| Slot::Unread).collect();
-        self.tables.push(Held { tag: <T as Table>::TAG, reader, rows: slots });
+        let tag = <T as Table>::TAG;
+        let rows = self.given.iter().find(|(held, _)| held == tag).map(|(_, rows)| rows);
+        let objects = self.objects.iter().find(|(held, _)| held == tag).map(|(_, objects)| objects.as_slice());
+        // One of which nothing is given is not referred to, or what refers to it is not read
+        if rows.is_none() && objects.is_none() {
+            return Ok(());
+        }
+        let reader = match rows {
+            Some(rows) => {
+                let array: ArrayRef = Arc::new(StructArray::from(rows.clone()));
+                Some(Rc::new(T::reader(&array)?) as Rc<dyn Any>)
+            }
+            None => None,
+        };
+        let held = rows.map_or(0, RecordBatch::num_rows);
+        let objects = objects.unwrap_or_default();
+        let slots = (0..held.max(objects.len()))
+            .map(|row| match objects.get(row) {
+                Some(Some(object)) => Slot::Read(Arc::clone(object)),
+                _ => Slot::Unread,
+            })
+            .collect();
+        self.tables.push(Held { tag, reader, held, rows: slots });
         Ok(())
     }
 }
@@ -361,9 +390,13 @@ impl Reading<'_> {
             Slot::Read(_) => return Ok(()),
             Slot::Reading => return Err(Fault),
         }
-        self.tables[table].rows[row] = Slot::Reading;
-        let reader = Rc::clone(&self.tables[table].reader);
+        // One of no table, or which is not of it, is read only if it is given
+        if row >= self.tables[table].held {
+            return Err(Fault);
+        }
+        let reader = Rc::clone(self.tables[table].reader.as_ref().ok_or(Fault)?);
         let reader = reader.downcast_ref::<T::Reader>().ok_or(Fault)?;
+        self.tables[table].rows[row] = Slot::Reading;
         self.sharing += 1;
         let read = T::get(reader, row, self);
         self.sharing -= 1;

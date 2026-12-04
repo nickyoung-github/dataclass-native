@@ -210,6 +210,9 @@ For each enum, its members' names. The drivers are written against that, and oth
   added to while a row of it is being added. From Python, through `__arrow__` and `__from_arrow__` of the native
   class, as capsules of the Arrow PyCapsule interface. What the C++ does not read, the Python implementation
   does: a layout it allows for, or tables which do not hold the class, of which it then says why.
+- `from_arrow` may be given objects already made of rows of the shared tables, which it then does not read: so that
+  what reads several tables referring to the same objects, as a store of them does, has one object of each. Natively
+  they are given as whatever shares them holds them, and the rows of a table are those given, then those read.
 - Parquet: written with pyarrow from Python. For C++ users, an optional component linking Arrow C++.
 
 **Rust.** serde, with `rmp_serde::to_vec_named` (structs as maps). Unions need a custom serialiser for the

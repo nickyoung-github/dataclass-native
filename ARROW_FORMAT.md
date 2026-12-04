@@ -87,6 +87,11 @@ foreign key.
 
 In Python the tables are an `ArrowTables`: `root`, and `shared`, the other tables by tag.
 
+A reader may be given objects which have already been made of rows of the shared tables, as `from_arrow` is by its
+`shared`: by tag, each where its row is. One given is the object of its row, which is not read. So the objects of a
+table may be read once, as those of a root, and given to whatever reads the tables which refer to them: and a shared
+table may be left out, if the object of each of its rows which is referred to is given.
+
 ## Parquet
 
 Each table is a file, written by pyarrow, in one directory:

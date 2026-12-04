@@ -221,13 +221,33 @@ namespace dataclass_native::python
         return nanobind::make_tuple(arrow_capsules(tables.root), shared);
     }
 
+    // Adds the native objects which a list holds, or nothing for each None, as those of the class among Ss of a tag
+    template <class... Ss>
+    void given_objects(Types<Ss...>, std::string_view tag, nanobind::handle list, std::vector<std::shared_ptr<void>>& to)
+    {
+        const auto add = [&]<class S>(std::type_identity<S>)
+        {
+            if (Reflect<S>::tag != tag)
+                return;
+            for (nanobind::handle object : list)
+                to.push_back(object.is_none()
+                                 ? nullptr
+                                 : std::const_pointer_cast<S>(nanobind::cast<std::shared_ptr<const S>>(object)));
+        };
+        (add(std::type_identity<Ss>{}), ...);
+    }
+
     // The native objects which tables hold, given as their capsules: shared is of those of the objects they share,
-    // by tag. None if the tables are not read, for whatever reason: that in Python says why, if it does not read them
+    // by tag, and given of the native objects which have been made of their rows, or None for each which has not.
+    // None if the tables are not read, for whatever reason: that in Python says why, if it does not read them
     template <class T>
-    nanobind::object from_arrow(nanobind::handle schema, nanobind::handle array, nanobind::dict shared)
+    nanobind::object from_arrow(nanobind::handle schema, nanobind::handle array, nanobind::dict shared,
+                                nanobind::dict given)
     {
         std::vector<std::string> tags;
-        tags.reserve(nanobind::len(shared));
+        tags.reserve(nanobind::len(shared) + nanobind::len(given));
+        std::vector<std::vector<std::shared_ptr<void>>> objects;
+        objects.reserve(nanobind::len(given));
         std::vector<arrow::SharedTable> tables;
         for (auto [tag, capsules] : shared)
         {
@@ -235,6 +255,17 @@ namespace dataclass_native::python
             const auto pair = nanobind::borrow<nanobind::tuple>(capsules);
             tables.push_back({tags.back(), arrow_pointer<ArrowSchema>(pair[0].ptr(), "arrow_schema"),
                               arrow_pointer<ArrowArray>(pair[1].ptr(), "arrow_array")});
+        }
+        for (auto [tag, list] : given)
+        {
+            tags.push_back(nanobind::cast<std::string>(tag));
+            given_objects(typename Reflect<T>::shared{}, tags.back(), list, objects.emplace_back());
+            // Of the table of its class, if that is given too
+            auto table = std::find_if(tables.begin(), tables.end(),
+                                      [&](const arrow::SharedTable& held) { return held.tag == tags.back(); });
+            if (table == tables.end())
+                table = tables.insert(table, arrow::SharedTable{tags.back(), nullptr, nullptr});
+            table->objects = objects.back();
         }
 
         try
