@@ -79,8 +79,8 @@ however deeply. Which classes those are is known from the schema, so each has a 
   table of its own.
 - `Shared[A | B]` is a union as any other: a struct of a row in the table of `A` and one in the table of `B`, of
   which one is not null.
-- Rows are in the order in which their objects are first met, in writing the root: row by row, fields in order, a
-  shared object's own fields when it is first met.
+- Rows are in the order in which their objects are first met, in writing the root, row by row and fields in order,
+  and then each shared object in the order met: so what an object shares follows what was met before it.
 
 This is how a database holds them: a shared object is a row of its own table, and a field which shares it is a
 foreign key.

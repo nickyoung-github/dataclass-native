@@ -69,6 +69,19 @@ pub fn to_msgpack<T: Wire>(value: &T) -> Result<Vec<u8>, Error> {
         return Ok(writer.out);
     }
     let root = std::mem::take(&mut writer.out);
+    // Each shared object after what first met it, not within it: so however many are within one another
+    let mut index = 0;
+    while index < writer.shared.len() {
+        let write = writer.shared[index].write.take().expect("a shared object is written once");
+        writer.writing = Some(index as u32);
+        write(&mut writer)?;
+        let (table, row) = (writer.shared[index].table as usize, writer.shared[index].row as usize);
+        writer.tables[table].1[row] = std::mem::take(&mut writer.out);
+        index += 1;
+    }
+    if writer.may_loop && crate::looped(writer.shared.len(), &writer.holds) {
+        return Err(Error("An object which holds itself cannot be written".to_string()));
+    }
     let tables = std::mem::take(&mut writer.tables);
     writer.map(2);
     writer.str("root");
@@ -86,9 +99,9 @@ pub fn to_msgpack<T: Wire>(value: &T) -> Result<Vec<u8>, Error> {
 
 /// The value which msgpack is of
 pub fn from_msgpack<T: Wire>(data: &[u8]) -> Result<T, Error> {
-    let mut reader = Reader { data, at: 0, depth: 0, tables: Vec::new() };
+    let mut reader = Reader { data, at: 0, depth: 0, tables: Vec::new(), sharing: 0, deep: None };
     let read = if T::BUNDLED {
-        reader.bundle().and_then(|root| reader.finish().and_then(|()| reader.at(root, T::read)))
+        reader.bundle().and_then(|root| reader.finish().and_then(|()| reader.shallowly(|reader| reader.at(root, T::read))))
     } else {
         T::read(&mut reader).and_then(|value| reader.finish().map(|()| value))
     };
@@ -104,9 +117,25 @@ pub struct Writer {
     out: Vec<u8>,
     /// By tag, in the order first used: the objects, as written
     tables: Vec<(&'static str, Vec<Vec<u8>>)>,
-    /// By where a shared object is, its table and its row
-    references: HashMap<usize, (u32, u32)>,
+    /// By where a shared object is, which of the shared objects it is
+    references: HashMap<usize, u32>,
+    /// In the order met
+    shared: Vec<Shared>,
+    /// Which of them is being written, if one is: and each pair of them of which the first holds the second
+    writing: Option<u32>,
+    holds: Vec<(u32, u32)>,
+    /// Whether any is of a class which is not frozen: as only then may one hold itself
+    may_loop: bool,
     depth: usize,
+}
+
+type Write = Box<dyn FnOnce(&mut Writer) -> Result<(), Error>>;
+
+/// A shared object, which has its row: and is written once what met it has been
+struct Shared {
+    table: u32,
+    row: u32,
+    write: Option<Write>,
 }
 
 impl Writer {
@@ -189,29 +218,27 @@ impl Writer {
 
     /// A reference to a shared object, which is written if it has not been
     pub fn share<T: Record>(&mut self, shared: &Arc<T>) -> Result<(), Error> {
-        self.refer(T::TAG, Arc::as_ptr(shared) as usize, |writer| T::write(shared, writer))
+        self.refer(T::TAG, Arc::as_ptr(shared) as usize, false, || {
+            let shared = Arc::clone(shared);
+            Box::new(move |writer| T::write(&shared, writer))
+        });
+        Ok(())
     }
 
     /// As share, of one which is not frozen
     pub fn share_mutable<T: Record>(&mut self, shared: &Mutable<T>) -> Result<(), Error> {
-        self.refer(T::TAG, shared.address(), |writer| shared.read().write(writer))
+        self.refer(T::TAG, shared.address(), true, || {
+            let shared = shared.clone();
+            Box::new(move |writer| shared.read().write(writer))
+        });
+        Ok(())
     }
 
-    /// A reference to the object at an address, of the class of a tag, which write writes: itself, not a reference
-    fn refer(
-        &mut self,
-        tag: &'static str,
-        address: usize,
-        write: impl FnOnce(&mut Self) -> Result<(), Error>,
-    ) -> Result<(), Error> {
-        let (table, row) = match self.references.get(&address) {
-            Some(&(table, row)) => {
-                // Still being written: which only an object that is not frozen may come to be
-                if self.tables[table as usize].1[row as usize].is_empty() {
-                    return Err(Error("An object which holds itself cannot be written".to_string()));
-                }
-                (table, row)
-            }
+    /// A reference to the object at an address, of the class of a tag: which what write gives writes, itself and not
+    /// a reference to it
+    fn refer(&mut self, tag: &'static str, address: usize, may_loop: bool, write: impl FnOnce() -> Write) {
+        let index = match self.references.get(&address) {
+            Some(&index) => index,
             None => {
                 let table = match self.tables.iter().position(|(held, _)| *held == tag) {
                     Some(table) => table,
@@ -220,22 +247,23 @@ impl Writer {
                         self.tables.len() - 1
                     }
                 };
-                // Its row is taken before it is written, as it may share objects of its own type
+                // Its row is taken now, and it is written once what met it has been
                 let row = self.tables[table].1.len();
                 self.tables[table].1.push(Vec::new());
-                self.references.insert(address, (table as u32, row as u32));
-                let outer = std::mem::take(&mut self.out);
-                let written = write(self);
-                self.tables[table].1[row] = std::mem::replace(&mut self.out, outer);
-                written?;
-                (table as u32, row as u32)
+                let index = self.shared.len() as u32;
+                self.references.insert(address, index);
+                self.shared.push(Shared { table: table as u32, row: row as u32, write: Some(write()) });
+                self.may_loop |= may_loop;
+                index
             }
         };
+        if let Some(writing) = self.writing {
+            self.holds.push((writing, index));
+        }
         let mut reference = [0; 8];
-        reference[..4].copy_from_slice(&table.to_be_bytes());
-        reference[4..].copy_from_slice(&row.to_be_bytes());
+        reference[..4].copy_from_slice(&self.shared[index as usize].table.to_be_bytes());
+        reference[4..].copy_from_slice(&self.shared[index as usize].row.to_be_bytes());
         self.extension(REFERENCE, &reference);
-        Ok(())
     }
 
     /// Writes what is within an object which is not frozen: which may hold itself, and so never end
@@ -284,6 +312,31 @@ pub struct Reader<'a> {
     at: usize,
     depth: usize,
     tables: Vec<Table<'a>>,
+    /// How many shared objects what is being read is within
+    sharing: usize,
+    /// A shared object which is within too many others to be read within them: so what is being read is not read
+    deep: Option<Deep>,
+}
+
+/// How many shared objects one is read within, before it is read first: so that reading is not too deeply nested
+const MAX_SHARING: usize = 64;
+
+type Build = for<'r, 'a> fn(&'r mut Reader<'a>, usize, usize) -> Read<()>;
+
+/// A shared object, by its table and row, and what reads it
+#[derive(Clone, Copy)]
+struct Deep {
+    table: usize,
+    row: usize,
+    build: Build,
+}
+
+fn build_frozen<T: Record>(reader: &mut Reader<'_>, table: usize, row: usize) -> Read<()> {
+    reader.build(table, row, |value: T| value)
+}
+
+fn build_mutable<T: Record>(reader: &mut Reader<'_>, table: usize, row: usize) -> Read<()> {
+    reader.build(table, row, RwLock::<T>::new)
 }
 
 impl<'a> Reader<'a> {
@@ -558,7 +611,7 @@ impl<'a> Reader<'a> {
 
     /// The table and row which a reference is to, if there is such a row: and the tag of its table
     fn reference(&self) -> Read<(usize, usize, &'a str)> {
-        let (code, data) = Reader { data: self.data, at: self.at, depth: 0, tables: Vec::new() }.extension()?;
+        let (code, data) = Reader { data: self.data, at: self.at, depth: 0, tables: Vec::new(), sharing: 0, deep: None }.extension()?;
         if code != REFERENCE || data.len() != 8 {
             return Err(Fault::Mismatch);
         }
@@ -577,31 +630,87 @@ impl<'a> Reader<'a> {
 
     /// The shared object which a reference is to, which is read if it has not been
     pub fn shared<T: Record>(&mut self) -> Read<Arc<T>> {
-        self.object(|value: T| value)
+        self.object(|value: T| value, build_frozen::<T>)
     }
 
     /// As shared, of one which is not frozen
     pub fn shared_mutable<T: Record>(&mut self) -> Read<Mutable<T>> {
-        self.object(RwLock::<T>::new).map(Mutable)
+        self.object(RwLock::<T>::new, build_mutable::<T>).map(Mutable)
     }
 
     /// What is made of the shared object, of class T, which a reference is to: once, however many refer to it
-    fn object<T: Record, O: Any + Send + Sync>(&mut self, make: fn(T) -> O) -> Read<Arc<O>> {
+    fn object<T: Record, O: Any + Send + Sync>(&mut self, make: fn(T) -> O, build: Build) -> Read<Arc<O>> {
         let (table, row, tag) = self.reference()?;
         if tag != T::TAG {
             return Err(Fault::Mismatch);
         }
         self.extension()?;
-        let position = match &self.tables[table].rows[row] {
-            (_, Slot::Read(object)) => return Arc::clone(object).downcast().map_err(|_| Fault::Mismatch),
+        if let Slot::Unread = self.tables[table].rows[row].1 {
+            if self.sharing == MAX_SHARING {
+                // Within too many others to be read within them: it is read first
+                self.deep = Some(Deep { table, row, build });
+                return Err(Fault::Mismatch);
+            }
+            self.build(table, row, make)?;
+        }
+        match &self.tables[table].rows[row].1 {
+            Slot::Read(object) => Arc::clone(object).downcast().map_err(|_| Fault::Mismatch),
             // It shares itself, which no object written could
+            _ => Err(Fault::Mismatch),
+        }
+    }
+
+    /// Reads the shared object of a row, if it has not been, leaving the reader where it was
+    fn build<T: Record, O: Any + Send + Sync>(&mut self, table: usize, row: usize, make: fn(T) -> O) -> Read<()> {
+        let position = match self.tables[table].rows[row] {
+            (position, Slot::Unread) => position,
+            (_, Slot::Read(_)) => return Ok(()),
             (_, Slot::Reading) => return Err(Fault::Mismatch),
-            (position, Slot::Unread) => *position,
         };
         self.tables[table].rows[row].1 = Slot::Reading;
-        let object = Arc::new(make(self.at(position, T::read)?));
-        self.tables[table].rows[row].1 = Slot::Read(object.clone());
-        Ok(object)
+        // It is nested in nothing
+        let depth = std::mem::take(&mut self.depth);
+        self.sharing += 1;
+        let read = self.at(position, T::read);
+        self.sharing -= 1;
+        self.depth = depth;
+        match read {
+            Ok(value) => {
+                self.tables[table].rows[row].1 = Slot::Read(Arc::new(make(value)));
+                Ok(())
+            }
+            Err(fault) => {
+                // Not read, e.g. as what it shares is to be read first
+                self.tables[table].rows[row].1 = Slot::Unread;
+                Err(fault)
+            }
+        }
+    }
+
+    /// What read gives, however many shared objects are within one another: each which is within too many is read
+    /// first, and then what was reading it again
+    fn shallowly<T>(&mut self, mut read: impl FnMut(&mut Self) -> Read<T>) -> Read<T> {
+        let mut first: Vec<Deep> = Vec::new();
+        loop {
+            let read = match first.last().copied() {
+                None => read(self).map(Some),
+                Some(deep) => (deep.build)(self, deep.table, deep.row).map(|()| None),
+            };
+            if let Some(deep) = self.deep.take() {
+                // Met again in reading itself: it shares itself, which no object written could
+                if first.iter().any(|other| (other.table, other.row) == (deep.table, deep.row)) {
+                    return Err(Fault::Mismatch);
+                }
+                first.push(deep);
+                continue;
+            }
+            match read? {
+                Some(value) => return Ok(value),
+                None => {
+                    first.pop();
+                }
+            }
+        }
     }
 }
 

@@ -430,3 +430,29 @@ namespace dataclass_native
         }
     };
 } // namespace dataclass_native
+
+namespace dataclass_native::detail
+{
+    // Whether any of a number of objects holds itself, directly or through others, given each pair of them of which
+    // the first holds the second: as only an object which is not frozen may
+    inline bool looped(std::size_t count, const std::vector<std::pair<std::uint32_t, std::uint32_t>>& holds)
+    {
+        std::vector<std::vector<std::uint32_t>> held(count);
+        std::vector<std::uint32_t> holders(count);
+        for (const auto& [holder, shared] : holds)
+        {
+            held[holder].push_back(shared);
+            ++holders[shared];
+        }
+        // Those which nothing holds, then those held only by them, and so on: which leaves those which hold themselves
+        std::vector<std::uint32_t> free;
+        for (std::uint32_t index = 0; index != count; ++index)
+            if (!holders[index])
+                free.push_back(index);
+        for (std::size_t next = 0; next != free.size(); ++next)
+            for (const std::uint32_t shared : held[free[next]])
+                if (!--holders[shared])
+                    free.push_back(shared);
+        return free.size() < count;
+    }
+} // namespace dataclass_native::detail

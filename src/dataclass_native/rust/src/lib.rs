@@ -295,6 +295,30 @@ impl<T: PartialEq> PartialEq for Mutable<T> {
     }
 }
 
+/// Whether any of a number of objects holds itself, directly or through others, given each pair of them of which the
+/// first holds the second: as only an object which is not frozen may
+pub(crate) fn looped(count: usize, holds: &[(u32, u32)]) -> bool {
+    let mut held = vec![Vec::new(); count];
+    let mut holders = vec![0u32; count];
+    for &(holder, shared) in holds {
+        held[holder as usize].push(shared);
+        holders[shared as usize] += 1;
+    }
+    // Those which nothing holds, then those held only by them, and so on: which leaves those which hold themselves
+    let mut free: Vec<u32> = (0..count as u32).filter(|&index| holders[index as usize] == 0).collect();
+    let mut next = 0;
+    while next < free.len() {
+        for &shared in &held[free[next] as usize] {
+            holders[shared as usize] -= 1;
+            if holders[shared as usize] == 0 {
+                free.push(shared);
+            }
+        }
+        next += 1;
+    }
+    free.len() < count
+}
+
 /// A Mutable which a Shared field holds: one in all else, but written once, in the table of its class, so that what
 /// was one object is one when read
 #[derive(Debug, Default, PartialEq)]

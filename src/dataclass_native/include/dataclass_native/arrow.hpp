@@ -353,7 +353,24 @@ namespace dataclass_native::arrow
 
         struct Writer
         {
+            // A shared object, which has its row: what it shares is found once what met it has been
+            struct Shared
+            {
+                const void* object;
+                void (*discover)(const void*, Writer&);
+            };
+
+            static constexpr std::uint32_t none = 0xFFFFFFFF;
+
             std::vector<std::unique_ptr<SharedBase>> tables;
+            // In the order met
+            std::vector<Shared> shared;
+            // Which of them is that whose own are being found, if one is: and each pair of them of which the first
+            // holds the second
+            std::uint32_t discovering = none;
+            std::vector<std::pair<std::uint32_t, std::uint32_t>> holds;
+            // Whether any is of a class which is not frozen: as only then may one hold itself
+            bool may_loop = false;
 
             template <class S>
             S& table(std::string_view tag)
@@ -1156,8 +1173,8 @@ namespace dataclass_native::arrow
         {
             std::vector<const T*> objects;
             std::unordered_map<const T*, std::uint32_t> rows;
-            // Those whose own shared objects are still being found
-            std::vector<bool> discovering;
+            // Which of the shared objects, of any class, each is
+            std::vector<std::uint32_t> shared;
 
             SharedObjects() : SharedBase(Reflect<T>::tag)
             {
@@ -1187,17 +1204,21 @@ namespace dataclass_native::arrow
                 const auto [found, added] = table.rows.emplace(value.get(), next);
                 if (added)
                 {
-                    // Its row is taken before what it shares is found, as that may be of its own class
+                    // Its row is taken now, and what it shares is found once what met it has been
                     table.objects.push_back(value.get());
-                    table.discovering.push_back(true);
-                    Column<T>::discover(*value, writer);
-                    table.discovering[next] = false;
+                    table.shared.push_back(static_cast<std::uint32_t>(writer.shared.size()));
+                    writer.shared.push_back({value.get(), &ReferenceColumn::discover_shared});
+                    if constexpr (!std::is_same_v<H, Shared<T>>)
+                        writer.may_loop = true;
                 }
-                else if (table.discovering[found->second])
-                {
-                    // Which only an object that is not frozen may come to be
-                    throw Error("An object which holds itself cannot be written");
-                }
+                if (writer.discovering != Writer::none)
+                    writer.holds.emplace_back(writer.discovering, table.shared[found->second]);
+            }
+
+            // What it shares itself
+            static void discover_shared(const void* object, Writer& writer)
+            {
+                Column<T>::discover(*static_cast<const T*>(object), writer);
             }
 
             void append(const H& value, Writer& writer)
@@ -1309,10 +1330,24 @@ namespace dataclass_native::arrow
             virtual ~ReadBase() = default;
         };
 
+        // Thrown where a shared object is within too many others to be read within them. Caught by what reads the
+        // objects, which reads it first: and then what was reading it again
+        struct Deep
+        {
+            std::uint32_t row;
+            void (*read)(Reader&, std::uint32_t);
+        };
+
+        // How many shared objects one is read within, before it is read first: so that reading is not too deeply
+        // nested
+        inline constexpr int max_sharing = 64;
+
         struct Reader
         {
             std::span<const SharedTable> shared;
             std::vector<std::unique_ptr<ReadBase>> tables;
+            // How many shared objects what is being read is within
+            int sharing = 0;
 
             template <class S>
             S& table(std::string_view tag)
@@ -1980,13 +2015,34 @@ namespace dataclass_native::arrow
                     invalid();
                 if (!table.objects[row])
                 {
-                    // An object which shares itself, which no object held could
-                    if (table.reading[row])
-                        invalid();
-                    table.reading[row] = true;
-                    table.objects[row] = std::make_shared<T>(element(table.view, row, reader));
+                    // Within too many others to be read within them: it is read first
+                    if (reader.sharing == max_sharing)
+                        throw Deep{row, &ReferenceView::read_shared};
+                    read_shared(reader, row);
                 }
                 return H(table.objects[row]);
+            }
+
+            static void read_shared(Reader& reader, std::uint32_t row)
+            {
+                auto& table = reader.table<SharedRows<T>>(Reflect<T>::tag);
+                // An object which shares itself, which no object held could
+                if (table.reading[row])
+                    invalid();
+                table.reading[row] = true;
+                ++reader.sharing;
+                try
+                {
+                    table.objects[row] = std::make_shared<T>(element(table.view, row, reader));
+                }
+                catch (...)
+                {
+                    // Not read, e.g. as what it shares is to be read first
+                    table.reading[row] = false;
+                    --reader.sharing;
+                    throw;
+                }
+                --reader.sharing;
             }
         };
 
@@ -2010,9 +2066,18 @@ namespace dataclass_native::arrow
         static_assert(Reflect<T>::arrow, "A class which holds itself cannot be held in an Arrow table");
         detail::Writer writer;
         detail::add_tables(writer, typename Reflect<T>::shared{});
-        // First, so that each shared object has its row
+        // First, so that each shared object has its row: each after what first met it, not within it, so however
+        // many are within one another
         for (const T* object : objects)
             detail::Column<T>::discover(*object, writer);
+        for (std::uint32_t index = 0; index != writer.shared.size(); ++index)
+        {
+            const detail::Writer::Shared shared = writer.shared[index];
+            writer.discovering = index;
+            shared.discover(shared.object, writer);
+        }
+        if (writer.may_loop && dataclass_native::detail::looped(writer.shared.size(), writer.holds))
+            throw Error("An object which holds itself cannot be written");
 
         detail::Column<T> column;
         for (const T* object : objects)
@@ -2049,8 +2114,31 @@ namespace dataclass_native::arrow
         const detail::View<T> view(schema, array);
         std::vector<T> objects;
         objects.reserve(static_cast<std::size_t>(array.length));
-        for (std::int64_t row = 0; row != array.length; ++row)
-            objects.push_back(detail::element(view, row, reader));
+        // Each shared object which is within too many others is read first, and then what was reading it again
+        std::vector<detail::Deep> first;
+        for (std::int64_t row = 0; row != array.length;)
+        {
+            try
+            {
+                if (first.empty())
+                {
+                    objects.push_back(detail::element(view, row, reader));
+                    ++row;
+                    continue;
+                }
+                const detail::Deep deep = first.back();
+                deep.read(reader, deep.row);
+                first.pop_back();
+            }
+            catch (const detail::Deep& deep)
+            {
+                // Met again in reading itself: it shares itself, which no object held could
+                for (const detail::Deep& other : first)
+                    if (other.read == deep.read && other.row == deep.row)
+                        detail::invalid();
+                first.push_back(deep);
+            }
+        }
         return objects;
     }
 } // namespace dataclass_native::arrow

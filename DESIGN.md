@@ -459,8 +459,11 @@ what an object is made from, before the native class checks it.
 - Generation imports the schema modules, so runs their code.
 - Built and tested in CI with gcc on Linux, clang on macOS and Visual Studio on Windows, not elsewhere.
 - An object which is not frozen, held more than once other than by `Shared` fields, is read back from msgpack or
-  Arrow as an object for each time it was held. One which holds itself, or is within more than 256 others, is not
-  written: and in a bound mode one which holds itself is never freed.
+  Arrow as an object for each time it was held. One which holds itself is not written, nor is one within more than
+  256 others other than by `Shared` fields: and in a bound mode one which holds itself is never freed.
+- Shared objects may be within one another however many times, as written and read. But in a bound mode very many,
+  each holding the next, are freed by as many nested calls, which may exhaust the stack: tens of thousands did, of
+  a stack of 8 MB.
 - Containers are immutable whatever holds them: a tuple, frozenset or Mapping is set whole. Lists which change in
   place would be views of the native container, not Python's `list`.
 

@@ -20,14 +20,18 @@ from weakref import WeakKeyDictionary
 from . import schema as s
 from ._native import is_native, native_info
 from ._wire import (
+    _MAX_SHARED,
     _array,
     _brief,
+    _Deep,
     _Invalid,
+    _looped,
     _member,
     _native_class,
     _numbers,
     _order,
     _ordered,
+    _shallowly,
     _struct_class,
 )
 from ._wire import _codec as _wire_codec
@@ -159,6 +163,12 @@ def write(values: Iterable[Any], cls: type | None = None) -> ArrowTables:
             rows.append(codec.plain(value, writer))
         except _Invalid:
             raise TypeError(f"{value!r} is not a {cls.__qualname__}") from None
+    # Each shared object after what first met it, not within it: so however many are within one another
+    for index, (shared, plain, tag, row) in enumerate(writer.shared):
+        writer.writing = index
+        writer.tables[tag][row] = plain(shared, writer)
+    if _looped(len(writer.shared), writer.holds):
+        raise ValueError("An object which holds itself cannot be written")
 
     def table(tag: str, rows: list[Any]) -> Any:
         # Made as its extension types are stored: pyarrow makes no others from Python's values, within a container
@@ -180,7 +190,7 @@ def read(cls: type, tables: Any) -> tuple[Any, ...]:
     objects = []
     for row in root.to_pylist():
         try:
-            objects.append(codec.object(row, reader))
+            objects.append(_shallowly(lambda row=row: codec.object(row, reader)))
         except _Invalid:
             raise ValueError(
                 f"The table does not hold {cls.__qualname__}: {_brief(row)}"
@@ -254,9 +264,14 @@ class _Writer:
         self.tables = tables
         """By tag: the objects, as plain rows"""
         self.rows: dict[int, int] = {}
-        """By id of a shared object, its row in its class's table"""
-        self.shared: list[Any] = []
-        """The shared objects, kept so that no other object comes to have an id of theirs"""
+        """By id of a shared object, which of the shared objects it is"""
+        self.shared: list[tuple[Any, _Plain, str, int]] = []
+        """The shared objects, in the order met: each with what makes it plain, and the tag and row of its table.
+        Kept, so that no other object comes to have an id of theirs"""
+        self.writing: int | None = None
+        """Which of them is being written, if one is"""
+        self.holds: list[tuple[int, int]] = []
+        """Each pair of them of which the first holds the second"""
 
 
 class _Reader:
@@ -266,6 +281,8 @@ class _Reader:
         self.tables = tables
         self.objects: dict[tuple[str, int], Any] = {}
         """By tag and row, the objects read so far: _READING while one is being read"""
+        self.depth = 0
+        """How many shared objects what is being read is within"""
 
 
 _READING = object()
@@ -490,18 +507,16 @@ def _plain(t: s.Type) -> _Plain:
             codec = _codec(cls)
             if type(value) is not cls:
                 raise _Invalid
-            row = writer.rows.get(id(value))
-            if row is None:
+            index = writer.rows.get(id(value))
+            if index is None:
+                # Its row is taken now, and it is written once what met it has been
                 rows = writer.tables[codec.tag]
-                row = writer.rows[id(value)] = len(rows)
-                writer.shared.append(value)
-                # Its row is taken before it is written, as it may share objects of its own class
+                index = writer.rows[id(value)] = len(writer.shared)
+                writer.shared.append((value, codec.plain, codec.tag, len(rows)))
                 rows.append(None)
-                rows[row] = codec.plain(value, writer)
-            elif writer.tables[codec.tag][row] is None:
-                # Still being written: which only an object that is not frozen may come to be
-                raise ValueError("An object which holds itself cannot be written")
-            return row
+            if writer.writing is not None:
+                writer.holds.append((writer.writing, index))
+            return writer.shared[index][3]
 
         return share
 
@@ -661,8 +676,18 @@ def _object(t: s.Type) -> _Object:
             key = (codec.tag, plain)
             obj = reader.objects.get(key)
             if obj is None:
+                if reader.depth == _MAX_SHARED:
+                    raise _Deep(key, lambda: shared(plain, reader))
                 reader.objects[key] = _READING
-                obj = reader.objects[key] = codec.object(rows[plain], reader)
+                reader.depth += 1
+                try:
+                    obj = reader.objects[key] = codec.object(rows[plain], reader)
+                except BaseException:
+                    # Not read, e.g. as what it shares is to be read first
+                    del reader.objects[key]
+                    raise
+                finally:
+                    reader.depth -= 1
             elif obj is _READING:
                 # It shares itself, which no object written could
                 raise _Invalid
