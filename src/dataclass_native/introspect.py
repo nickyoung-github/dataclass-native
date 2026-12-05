@@ -18,6 +18,8 @@ from importlib import import_module
 from types import ModuleType, NoneType, UnionType
 from typing import Annotated, Any, get_args, get_origin, get_type_hints
 
+from pydantic_addons import frozendict
+
 from . import schema as s
 from ._native import _registry, is_native, native_info
 from .schema import SchemaError
@@ -50,8 +52,8 @@ _ALTERNATIVES: dict[Any, str] = {
     set: "frozenset[T]",
     abc.Set: "frozenset[T]",
     abc.MutableSet: "frozenset[T]",
-    dict: "Mapping[K, V]",
-    abc.MutableMapping: "Mapping[K, V]",
+    dict: "frozendict[K, V] or Mapping[K, V]",
+    abc.MutableMapping: "frozendict[K, V] or Mapping[K, V]",
 }
 
 # Containers which must be parameterised, with an example
@@ -59,6 +61,7 @@ _PARAMETERISED: dict[type, str] = {
     tuple: "tuple[int, ...]",
     frozenset: "frozenset[int]",
     abc.Mapping: "Mapping[str, int]",
+    frozendict: "frozendict[str, int]",
 }
 
 
@@ -304,8 +307,12 @@ class _Builder:
         if origin is frozenset:
             return s.Set(self.__key(args[0], where))
 
-        if origin is abc.Mapping:
-            return s.Map(self.__key(args[0], where), self.__resolve(args[1], where))
+        if origin is abc.Mapping or origin is frozendict:
+            return s.Map(
+                self.__key(args[0], where),
+                self.__resolve(args[1], where),
+                origin is frozendict,
+            )
 
         if origin in _ALTERNATIVES:
             raise SchemaError(
@@ -659,8 +666,8 @@ def _indirect(t: s.Type, cycle: frozenset[type]) -> s.Type:
             return s.Tuple(tuple(_indirect(m, cycle) for m in members))
         case s.Union(members, discriminated):
             return s.Union(tuple(_indirect(m, cycle) for m in members), discriminated)
-        case s.Map(key, value):
-            return s.Map(key, _indirect(value, cycle))
+        case s.Map(key, value, frozen):
+            return s.Map(key, _indirect(value, cycle), frozen)
         case _:
             return t
 

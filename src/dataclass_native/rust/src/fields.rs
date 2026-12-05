@@ -397,8 +397,15 @@ impl Field {
                 || error.is_instance_of::<PyValueError>(py)
                 || error.is_instance_of::<PyOverflowError>(py);
             match (rejected, obj.get_type().qualname(), value.repr()) {
-                (true, Ok(class), Ok(value)) => {
-                    PyTypeError::new_err(format!("{class}.{} cannot be {value}", self.name.bind(py)))
+                (true, Ok(class), Ok(given)) => {
+                    // What Python says the value is not, is said
+                    let raised = error.value(py);
+                    let expected = raised.getattr("value").ok().filter(|of| of.is(value));
+                    let why = expected
+                        .and_then(|_| raised.getattr("expected").ok())
+                        .map(|expected| format!(", which is not {expected}"))
+                        .unwrap_or_default();
+                    PyTypeError::new_err(format!("{class}.{} cannot be {given}{why}", self.name.bind(py)))
                 }
                 _ => error,
             }

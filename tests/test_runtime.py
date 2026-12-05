@@ -12,20 +12,25 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel, TypeAdapter, ValidationError
+from pydantic_addons import frozendict
 from schemas import functions
 from schemas.common import Currency, Fund, Money, Party, Side
-from schemas.kinds import Graded, Kinds, Level
+from schemas.kinds import Graded, Kinds, Level, Limits
 from schemas.sub.inner import Order
 from schemas.trades import Bond, Cash, Trade
 from schemas.tree import Expr, Leaf, Node, Wrapper
-from schemas.validated import Account, Holder
+from schemas.validated import Account, Capped, Holder
 
 from dataclass_native import (
     Mode,
     NativeBindingError,
+    from_arrow,
+    from_json,
     from_msgpack,
     mode,
     native,
+    to_arrow,
+    to_json,
     to_msgpack,
 )
 
@@ -154,6 +159,37 @@ def test_kinds():
     assert Kinds(container=(1, 2)).container == (1, 2)
     assert Kinds(tagged=MONEY).tagged == MONEY
     assert Kinds(tagged=3).tagged == 3
+
+
+def test_frozendicts():
+    limits = Limits(
+        by_desk=frozendict({"rates": 1}),
+        by_side=frozendict({Side.BUY: MONEY}),
+        each=(frozendict({"credit": 2}),),
+        either=frozendict({"fx": 3}),
+    )
+    written = (
+        from_msgpack(Limits, to_msgpack(limits)),
+        from_json(Limits, to_json(limits)),
+        *from_arrow(Limits, to_arrow([limits])),
+    )
+    # Read as they were given, by each: and from a field, though natively it is a map
+    for read in (limits, *written):
+        assert read == limits
+        held = (read.by_desk, read.by_side, read.each[0], read.either)
+        assert {type(h) for h in held} == {frozendict}
+        assert read.by_side == {Side.BUY: MONEY}
+    assert type(Limits().by_desk) is frozendict and Limits().either is None
+    # So hashed, which a class is not if it holds a dict
+    assert hash(limits) == hash(written[0])
+    with pytest.raises(TypeError, match="unhashable"):
+        hash(_trade(limits={Currency.USD: 1.0}))
+
+    # pydantic makes one of whatever mapping it is given
+    capped = TypeAdapter(Capped).validate_python({"by_desk": {"rates": "1"}})
+    assert capped == Capped(frozendict({"rates": 1}))
+    assert type(capped.by_desk) is frozendict
+    assert TypeAdapter(Capped).dump_json(capped) == b'{"by_desk":{"rates":1}}'
 
 
 def test_enums_by_value():
@@ -338,9 +374,24 @@ def test_fields_are_stored_natively():
         (lambda: _trade(price=FUND), "Trade.price cannot be Fund"),
         (lambda: _trade(counterparty=None), "Trade.counterparty cannot be None"),
         (lambda: _trade(broker=FUND), "Trade.broker cannot be Fund"),
-        (lambda: _trade(tags=["a"]), "Trade.tags cannot be \\['a'\\]"),
+        (
+            lambda: _trade(tags=["a"]),
+            "Trade.tags cannot be \\['a'\\], which is not a tuple",
+        ),
         (lambda: _trade(tags=("a", 1)), "Trade.tags cannot be"),
-        (lambda: _trade(labels={"a"}), "Trade.labels cannot be {'a'}"),
+        (
+            lambda: _trade(labels={"a"}),
+            "Trade.labels cannot be {'a'}, which is not a frozenset",
+        ),
+        (
+            lambda: _any(Limits)(by_desk={"rates": 1}),
+            "Limits.by_desk cannot be {'rates': 1}, which is not a frozendict",
+        ),
+        # Not said of what is within it
+        (
+            lambda: _any(Limits)(each=({"rates": 1},)),
+            "Limits.each cannot be \\({'rates': 1},\\)$",
+        ),
         (lambda: _trade(limits=[]), "Trade.limits cannot be \\[\\]"),
         (lambda: _trade(limits={"USD": 1.0}), "Trade.limits cannot be"),
         (lambda: _trade(pair=(1,)), "Trade.pair cannot be \\(1,\\)"),

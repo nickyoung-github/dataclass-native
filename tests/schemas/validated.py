@@ -5,6 +5,7 @@ from typing import Annotated
 
 from pydantic import Field
 from pydantic.dataclasses import dataclass
+from pydantic_addons import frozendict
 
 from dataclass_native import Shared, UInt8, native
 
@@ -30,3 +31,11 @@ class Account:
     side: Side = Side.BUY
     opened: dt.date = dt.date(2026, 1, 1)
     parent: "Account | None" = None
+
+
+@native
+@dataclass(frozen=True)
+class Capped:
+    """Whose frozendict pydantic makes, of whatever mapping it is given"""
+
+    by_desk: frozendict[str, int] = frozendict()

@@ -4,6 +4,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum, auto
 
+from pydantic_addons import frozendict
+
 from dataclass_native import DiscriminatedUnion, Shared, UInt8, native
 
 from .common import Currency, Fund, Money, Party, Side
@@ -58,3 +60,14 @@ class Dealt:
     party: Shared[DiscriminatedUnion[Party, Fund]]
     others: tuple[Shared[DiscriminatedUnion[Party, Fund]], ...] = ()
     last: Shared[DiscriminatedUnion[Party, Fund]] | None = None
+
+
+@native
+@dataclass(frozen=True)
+class Limits:
+    """Of frozendicts, so hashed"""
+
+    by_desk: frozendict[str, int] = frozendict()
+    by_side: frozendict[Side, Money] = frozendict()
+    each: tuple[frozendict[str, int], ...] = ()
+    either: frozendict[str, int] | None = None

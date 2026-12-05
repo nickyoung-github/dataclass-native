@@ -16,6 +16,7 @@ from dataclasses import MISSING, fields
 from operator import itemgetter
 from typing import Any
 
+from pydantic_addons import frozendict
 from pydantic_core import SchemaSerializer, SchemaValidator
 from pydantic_core import core_schema as cs
 
@@ -524,14 +525,12 @@ def _reads(t: s.Type, where: str, classes: _Classes) -> cs.CoreSchema:
                 distinct, cs.list_schema(_reads(element, where, classes), strict=True)
             )
 
-        case s.Map(key_type, value_type):
-            entries = cs.dict_schema(
+        case s.Map(key_type, value_type, frozen):
+            entries: cs.CoreSchema = cs.dict_schema(
                 cs.str_schema(strict=True),
                 _reads(value_type, where, classes),
                 strict=True,
             )
-            if isinstance(key_type, s.Str):
-                return entries
             _, key = _text(key_type)
 
             def keyed(read: dict[str, Any]) -> dict[Any, Any]:
@@ -543,7 +542,11 @@ def _reads(t: s.Type, where: str, classes: _Classes) -> cs.CoreSchema:
                     raise ValueError("a key twice, though written differently")
                 return made
 
-            return cs.no_info_after_validator_function(keyed, entries)
+            if not isinstance(key_type, s.Str):
+                entries = cs.no_info_after_validator_function(keyed, entries)
+            if frozen:
+                entries = cs.no_info_after_validator_function(frozendict, entries)
+            return entries
 
         case s.Union(members, discriminated=True):
             return cs.no_info_after_validator_function(
