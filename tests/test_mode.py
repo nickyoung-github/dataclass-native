@@ -19,7 +19,10 @@ def test_pure_mode_leaves_class_unchanged():
 
     before = dict(vars(Point))
     assert native(Point) is Point
-    assert dict(vars(Point)) == before
+    # But for the methods by which its objects are held as Arrow tables
+    held = {"__arrow_tables__", "__from_arrow_tables__"}
+    assert vars(Point).keys() - before.keys() == held
+    assert {k: v for k, v in vars(Point).items() if k not in held} == before
     assert Point(1) == Point(1, 0)
     assert mode() is Mode.PURE
 

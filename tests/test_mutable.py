@@ -413,6 +413,31 @@ def test_arrow_given_what_has_been_read():
         from_arrow(Account, tables, {"schemas.mutable.Order": []})
 
 
+def test_held_in_arrow():
+    # The methods of pydantic-addons' HeldInArrow, which a class is of by having them
+    ann, bob = _customer(), _customer("bob")
+    accounts = (Account(ann, ann, (ann, bob), LONDON), Account(bob))
+    account: Any = Account
+    root, shared = account.__arrow_tables__(accounts)
+    tables = to_arrow(accounts)
+    assert root.equals(tables.root) and shared.keys() == tables.shared.keys()
+    # Those of no objects say how any are held
+    empty, classes = account.__arrow_tables__(())
+    assert empty.schema.equals(root.schema) and empty.num_rows == 0
+    assert {tag: table.schema for tag, table in classes.items()} == {
+        tag: table.schema for tag, table in shared.items()
+    }
+
+    assert tuple(account.__from_arrow_tables__(root, shared, {})) == accounts
+    customer: Any = Customer
+    tag, address = "schemas.mutable.Customer", "schemas.mutable.Address"
+    customers = customer.__from_arrow_tables__(shared[tag], {}, {})
+    result = account.__from_arrow_tables__(
+        root, {address: shared[address]}, {tag: customers}
+    )
+    assert tuple(result) == accounts and result[0].owner is customers[0]
+
+
 def test_pydantic_dataclass():
     made: Any = {"count": "3"}
     checked = Checked(**made)

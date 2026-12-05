@@ -85,7 +85,8 @@ however deeply. Which classes those are is known from the schema, so each has a 
 This is how a database holds them: a shared object is a row of its own table, and a field which shares it is a
 foreign key.
 
-In Python the tables are an `ArrowTables`: `root`, and `shared`, the other tables by tag.
+In Python the tables are an `ArrowTables`: `root`, and `shared`, the other tables by tag. They are what the methods
+of pydantic-addons' `HeldInArrow` give and take, which every `@native` class has.
 
 A reader may be given objects which have already been made of rows of the shared tables, as `from_arrow` is by its
 `shared`: by tag, each where its row is. One given is the object of its row, which is not read. So the objects of a
