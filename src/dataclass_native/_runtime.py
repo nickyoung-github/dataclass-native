@@ -25,6 +25,8 @@ from types import ModuleType, NoneType
 from typing import Any, get_type_hints
 from weakref import WeakValueDictionary
 
+from pydantic_addons import frozendict
+
 from . import schema as s
 from ._mode import ENV_VAR, Mode
 from ._native import NativeBindingError, extension_name
@@ -158,8 +160,10 @@ def bind_function(
         for parameter, convert, value in zip(parameters, to_native, args):
             try:
                 converted.append(convert(value) if convert else value)
-            except (TypeError, ValueError):
-                raise TypeError(f"{name}: {parameter} cannot be {value!r}") from None
+            except (TypeError, ValueError) as e:
+                raise TypeError(
+                    f"{name}: {parameter} cannot be {value!r}{_why(e, value)}"
+                ) from None
 
         result = native(*converted)
         return from_native(result) if from_native else result
@@ -247,7 +251,7 @@ def _binding(cls: type) -> _Binding:
             match inner:
                 case s.Sequence(element) | s.Set(element):
                     parts = (element,)
-                case s.Map(key, value):
+                case s.Map(key, value, frozen=False):
                     parts = (key, value)
                 case _:
                     pass
@@ -326,8 +330,19 @@ def _struct_class(t: s.Type) -> type | None:
             return None
 
 
-def _error(value: Any, expected: str) -> TypeError:
-    return TypeError(f"{value!r} is not {expected}")
+class _NotA(TypeError):
+    """That a value is not what its type holds: which what was given the value says of it, as a native descriptor is"""
+
+    def __init__(self, value: Any, expected: str):
+        super().__init__(f"{value!r} is not {expected}")
+        self.value, self.expected = value, expected
+
+
+def _why(error: Exception, value: Any) -> str:
+    """What a value which was refused is not, if that is why it was"""
+    if isinstance(error, _NotA) and error.value is value:
+        return f", which is not {error.expected}"
+    return ""
 
 
 def _by_reference(t: s.Type) -> bool:
@@ -359,7 +374,7 @@ def _to_native(t: s.Type) -> _Converter:
         def handle(value: Any) -> Any:
             # Exactly, as a subclass has a native class of its own
             if type(value) is not cls:
-                raise _error(value, f"a {cls.__qualname__}")
+                raise _NotA(value, f"a {cls.__qualname__}")
             try:
                 return value.__dict__[HANDLE]
             except KeyError:
@@ -384,7 +399,7 @@ def _to_native(t: s.Type) -> _Converter:
                 try:
                     return members[value]
                 except (KeyError, TypeError):
-                    raise _error(value, f"a {enum.__qualname__}") from None
+                    raise _NotA(value, f"a {enum.__qualname__}") from None
 
             return member
 
@@ -397,7 +412,7 @@ def _to_native(t: s.Type) -> _Converter:
 
             def sequence(value: Any) -> Any:
                 if type(value) is not tuple:
-                    raise _error(value, "a tuple")
+                    raise _NotA(value, "a tuple")
                 return convert(value) if convert else value
 
             return sequence
@@ -417,7 +432,7 @@ def _to_native(t: s.Type) -> _Converter:
                     or value.dtype != dtype
                     or value.ndim != t.dimensions
                 ):
-                    raise _error(value, f"an array of {dtype}, {of}")
+                    raise _NotA(value, f"an array of {dtype}, {of}")
                 # As it is in memory, which is what the native array copies
                 return np.ascontiguousarray(value)
 
@@ -428,7 +443,7 @@ def _to_native(t: s.Type) -> _Converter:
 
             def fixed(value: Any) -> Any:
                 if type(value) is not tuple or len(value) != len(elements):
-                    raise _error(value, f"a tuple of {len(elements)}")
+                    raise _NotA(value, f"a tuple of {len(elements)}")
                 return convert(value) if convert else value
 
             return fixed
@@ -438,17 +453,21 @@ def _to_native(t: s.Type) -> _Converter:
 
             def set_(value: Any) -> Any:
                 if type(value) is not frozenset:
-                    raise _error(value, "a frozenset")
+                    raise _NotA(value, "a frozenset")
                 return convert(value) if convert else value
 
             return set_
 
-        case s.Map(key, value_type):
+        case s.Map(key, value_type, frozen):
             convert = _items(_to_native(key), _to_native(value_type)) or dict
 
             def mapping(value: Any) -> Any:
-                if not isinstance(value, Mapping):
-                    raise _error(value, "a Mapping")
+                if (
+                    type(value) is not frozendict
+                    if frozen
+                    else not isinstance(value, Mapping)
+                ):
+                    raise _NotA(value, "a frozendict" if frozen else "a Mapping")
                 return convert(value)
 
             return mapping
@@ -468,7 +487,7 @@ def _to_native(t: s.Type) -> _Converter:
                 try:
                     convert = converters[typ]
                 except KeyError:
-                    raise _error(value, expected) from None
+                    raise _NotA(value, expected) from None
                 return convert(value) if convert else value
 
             return union
@@ -509,8 +528,11 @@ def _from_native(t: s.Type) -> _Converter:
             return _zipped([_from_native(e) for e in elements])
         case s.Set(element):
             return _each(_from_native(element), frozenset) or frozenset
-        case s.Map(key, value_type):
-            return _items(_from_native(key), _from_native(value_type))
+        case s.Map(key, value_type, frozen):
+            convert = _items(_from_native(key), _from_native(value_type))
+            if not frozen:
+                return convert
+            return (lambda items: frozendict(convert(items))) if convert else frozendict
         case s.Union(members):
             converters = {_native_value_type(m): _from_native(m) for m in members}
             if not any(converters.values()):
@@ -676,9 +698,9 @@ def _set(handle: Any, obj: Any, name: str, value: Any, to_native: _Converter):
         TypeError,
         ValueError,
         OverflowError,
-    ):  # A ValueError from bytes(), of ints which are not bytes: and an OverflowError of an int, from Rust
+    ) as e:  # A ValueError from bytes(), of ints which are not bytes: and an OverflowError of an int, from Rust
         raise TypeError(
-            f"{type(obj).__qualname__}.{name} cannot be {value!r}"
+            f"{type(obj).__qualname__}.{name} cannot be {value!r}{_why(e, value)}"
         ) from None
 
 

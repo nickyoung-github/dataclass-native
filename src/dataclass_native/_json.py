@@ -17,6 +17,8 @@ from collections.abc import Callable, Mapping
 from typing import Any, overload
 from weakref import WeakKeyDictionary
 
+from pydantic_addons import frozendict
+
 from . import schema as s
 from ._native import is_native
 from ._wire import (
@@ -738,18 +740,18 @@ def _object(t: s.Type, where: str) -> _Object:
 
             return fixed
 
-        case s.Map(key_type, value_type):
+        case s.Map(key_type, value_type, frozen):
             _, key = _text(key_type)
             make = _object(value_type, where)
 
-            def mapping(read: Any) -> dict[Any, Any]:
+            def mapping(read: Any) -> Mapping[Any, Any]:
                 if type(read) is not dict:
                     raise _Invalid
                 made = {key(k): make(v) for k, v in read.items()}
                 if len(made) != len(read):
                     # A key twice, though written differently
                     raise _Invalid
-                return made
+                return frozendict(made) if frozen else made
 
             return mapping
 

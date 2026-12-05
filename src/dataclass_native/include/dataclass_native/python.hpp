@@ -795,12 +795,21 @@ namespace dataclass_native::python
         Py_XDECREF(converted);
         if (result < 0 && (PyErr_ExceptionMatches(PyExc_TypeError) || PyErr_ExceptionMatches(PyExc_ValueError)))
         {
-            // A ValueError from bytes(), of ints which are not bytes
+            // A ValueError from bytes(), of ints which are not bytes. What Python says the value is not, is said
+            PyObject* raised = PyErr_GetRaisedException();
+            PyObject* of = PyObject_GetAttrString(raised, "value");
+            PyObject* expected = of == value ? PyObject_GetAttrString(raised, "expected") : nullptr;
             PyErr_Clear();
             PyObject* qualname = PyType_GetQualName(Py_TYPE(obj));
-            if (qualname)
+            if (qualname && expected)
+                PyErr_Format(PyExc_TypeError, "%U.%U cannot be %R, which is not %S", qualname, field->name, value,
+                             expected);
+            else if (qualname)
                 PyErr_Format(PyExc_TypeError, "%U.%U cannot be %R", qualname, field->name, value);
             Py_XDECREF(qualname);
+            Py_XDECREF(expected);
+            Py_XDECREF(of);
+            Py_DECREF(raised);
         }
         return result;
     }

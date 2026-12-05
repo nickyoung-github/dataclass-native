@@ -85,7 +85,13 @@ Classes are best frozen. One which is not may have its fields set, and what hold
 of it, as in Python: `order.customer.name = "Ann"` changes the customer. Its containers are still immutable, so are
 set whole. See [Frozen or not](#frozen-or-not).
 
-Containers are `tuple[T, ...]`, `tuple[A, B]`, `frozenset[T]` and `Mapping[K, V]`.
+Containers are `tuple[T, ...]`, `tuple[A, B]`, `frozenset[T]`, `frozendict[K, V]` and `Mapping[K, V]`.
+
+`frozendict` is Python's own from 3.15, and before that the one of the
+[frozendict](https://pypi.org/project/frozendict) package: `from pydantic_addons import frozendict` is whichever it
+is, and pydantic makes one of whatever mapping it is given. A field of one must be given one, and is read as one,
+so that a frozen class which holds it may be hashed. A `Mapping[K, V]` may be given any mapping, and is read as a
+new `dict`: changing that does not change the object.
 
 Beyond the builtin types and those of `datetime`, a field may be a `UUID`, a `NaiveDatetime` (a `datetime` must have a
 timezone), and a `Decimal` of a given number of decimal places: `Annotated[Decimal, DecimalPlaces(2)]`.
@@ -292,6 +298,7 @@ trade.instrument.money.amount   # 100.0, read from the C++ struct
 trade.counterparty is party     # True: shared, not copied
 vars(trade)                     # {'__native__': <my_schemas._trades_native.Trade object>}
 Trade(id="1", ...)              # TypeError: Trade.id cannot be '1'
+Trade(id=1, tags=["new"], ...)  # TypeError: Trade.tags cannot be ['new'], which is not a tuple
 ```
 
 ## Calling C++ functions

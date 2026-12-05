@@ -193,7 +193,7 @@ requires-dist = [
     { name = "numpy", marker = "extra == 'numpy'", specifier = ">=2.5.5" },
     { name = "pyarrow", marker = "extra == 'arrow'", specifier = ">=26.0.1" },
     { name = "pydantic", marker = "extra == 'pydantic'", specifier = ">=2.8" },
-    { name = "pydantic-addons", specifier = ">=1.0.0" },
+    { name = "pydantic-addons", specifier = ">=1.2.0" },
     { name = "tzdata", marker = "sys_platform == 'win32' and extra == 'arrow'", specifier = ">=2026.6" },
 ]
 provides-extras = ["numpy", "pydantic", "arrow"]
@@ -230,6 +230,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/e6/86/a5b9ec254b90efb180e390e31a4fa50a93b714d6e4174fa9a4ee25607159/filelock-4.3.1.tar.gz", hash = "sha256:4c5ee627c401f1863ac6a0de9a14a28d3bb5f8c730b45e2fd6e5dbc79cf34b9e", size = 742330, upload-time = "2026-11-23T18:01:13.656Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/53/7b/678c8fbd372ff96375ac0bbdd20b78f20ef8ba6ca5966c49548fa5886557/filelock-4.3.1-py3-none-any.whl", hash = "sha256:79e43df8e9fe509cd83a3899a7c186c8077cbbe4d200a1ed3705c2f3bb6bc487", size = 244559, upload-time = "2026-11-23T18:01:12.261Z" },
+]
+
+[[package]]
+name = "frozendict"
+version = "2.5.1"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/ed/45/7335e29396dde7c9ec00c4758c46bb7d4a9f07ca0a351ae58b814ca6b6a4/frozendict-2.5.1.tar.gz", hash = "sha256:b79b0c133220c5976ff05b8bfe3c1215119caa6255f477a309151fd5e2c2c0c3", size = 337443, upload-time = "2026-10-30T20:37:01.879Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/60/98/0902e074fb777b4064594a3a18773a50d661dbb8d73b7487fdf63ba088cc/frozendict-2.5.1-py3-none-any.whl", hash = "sha256:b6e602e286b912beca1e12615f50eda6c74646b440c8cfde34221adee6c98c5e", size = 18055, upload-time = "2026-10-30T20:37:00.614Z" },
 ]
 
 [[package]]
@@ -609,11 +618,14 @@ wheels = [
 
 [[package]]
 name = "pydantic-addons"
-version = "1.0.0"
+version = "1.2.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/2e/d8/eac787f05aa13a9768b146a60fd0dda9e756e3a8387fcf11045a11e420c0/pydantic_addons-1.0.0.tar.gz", hash = "sha256:24f79d7260e3539afb90427ef8e340d57f654416e725ef95d5ccff1849709f50", size = 44092, upload-time = "2026-11-30T16:31:20.227Z" }
+dependencies = [
+    { name = "frozendict", marker = "python_full_version < '3.15'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/42/6d/18507dae7ea237efd55225716fefcc93282fc6c8c0113d19256860656446/pydantic_addons-1.2.0.tar.gz", hash = "sha256:bb7ebee819d8fe0252664f18a2f0ec3b0d4a4e4c638d87c3ab90ba06e89a08e4", size = 50353, upload-time = "2026-12-05T14:15:14.051Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b5/67/3b161b67fcc5311caeea176f6473cbaed6d248393652d5aae710cb750fc1/pydantic_addons-1.0.0-py3-none-any.whl", hash = "sha256:92d4af45053ca23014ad2200d2fa31bdccf4b7770aa485302ff0db5050585e5b", size = 8758, upload-time = "2026-11-30T16:31:19.211Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/f2/1e9b5e84333c2f83ddc6190cb1eb62f13b1aca658bc00759cd4b6a5d5fa7/pydantic_addons-1.2.0-py3-none-any.whl", hash = "sha256:7fecb5f8e04032f1bd102d4baa864ff9aee1568598fa8f774d76c7e10b169dbd", size = 12920, upload-time = "2026-12-05T14:15:12.802Z" },
 ]
 
 [[package]]

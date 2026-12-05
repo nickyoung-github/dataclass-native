@@ -1,12 +1,13 @@
 import datetime as dt
 import sys
+from dataclasses import replace
 
 import pytest
-from schemas import common, trades, tree
+from schemas import common, kinds, trades, tree
 
 from dataclass_native import schema as s
-from dataclass_native.introspect import build_schema
-from dataclass_native.schema import SchemaError
+from dataclass_native.introspect import build_schema, describe
+from dataclass_native.schema import SchemaError, schema_hash
 
 
 def _fields(struct: s.Struct) -> dict[str, s.Field]:
@@ -59,6 +60,22 @@ def test_types():
     assert fields["parties"] == s.Sequence(s.Shared(party))
 
     assert _fields(_struct(schema, trades.Bond))["coupon"].type == s.Float(32)
+
+
+def test_frozendict_is_a_map_as_a_mapping_is():
+    struct = describe(kinds.Limits)
+    assert isinstance(struct, s.Struct)
+    by_desk, by_side, each, either = (f.type for f in struct.fields)
+    assert by_desk == s.Map(s.Str(), s.Int(), frozen=True) != s.Map(s.Str(), s.Int())
+    assert isinstance(by_side, s.Map) and by_side.frozen
+    assert each == s.Sequence(by_desk) and either == s.Optional(by_desk)
+
+    # Nothing generated depends on which it is
+    fields = (
+        replace(struct.fields[0], type=s.Map(s.Str(), s.Int())),
+        *struct.fields[1:],
+    )
+    assert schema_hash(replace(struct, fields=fields)) == schema_hash(struct)
 
 
 def test_defaults():
@@ -178,6 +195,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum, Flag
 from dataclass_native import DiscriminatedUnion, Int8, Shared, native
+from pydantic_addons import frozendict
 
 class Colour(Enum):
     RED = 1
@@ -208,11 +226,13 @@ _DEFERRED = pytest.mark.skipif(
         ),
         ("list", r": list is not supported, as only immutable types are: use tuple"),
         ("Sequence[int]", r"Sequence\[int\] is not supported, as only immutable"),
-        ("dict[str, int]", r"use Mapping\[K, V\]"),
+        ("dict[str, int]", r"use frozendict\[K, V\] or Mapping\[K, V\]"),
         ("set[int]", r"use frozenset\[T\]"),
         ("tuple", r"tuple must be parameterised, e\.g\. tuple\[int, \.\.\.\]"),
         ("frozenset", r"e\.g\. frozenset\[int\]"),
         ("Mapping", r"e\.g\. Mapping\[str, int\]"),
+        ("frozendict", r"e\.g\. frozendict\[str, int\]"),
+        ("frozendict[A, int]", "must be scalars or enums"),
         ("A | B", "cannot be told apart when serialised.*use DiscriminatedUnion"),
         ("str | Colour", "cannot be told apart"),
         ("dt.date | int", "cannot be told apart"),

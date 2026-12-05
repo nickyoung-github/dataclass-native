@@ -17,6 +17,8 @@ from typing import Any, NamedTuple
 from urllib.parse import quote, unquote
 from weakref import WeakKeyDictionary
 
+from pydantic_addons import frozendict
+
 from . import schema as s
 from ._native import is_native, native_info
 from ._wire import (
@@ -848,17 +850,17 @@ def _object(t: s.Type) -> _Object:
 
             return fixed
 
-        case s.Map(key_type, value_type):
+        case s.Map(key_type, value_type, frozen):
             make_key, make_value = _object(key_type), _object(value_type)
 
-            def mapping(plain: Any, reader: _Reader) -> dict[Any, Any]:
+            def mapping(plain: Any, reader: _Reader) -> Mapping[Any, Any]:
                 if type(plain) is not list:
                     raise _Invalid
                 items = {make_key(k, reader): make_value(v, reader) for k, v in plain}
                 if len(items) != len(plain):
                     # A key twice
                     raise _Invalid
-                return items
+                return frozendict(items) if frozen else items
 
             return mapping
 

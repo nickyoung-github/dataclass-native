@@ -17,6 +17,8 @@ from collections.abc import Callable, Mapping
 from typing import Any, overload
 from weakref import WeakKeyDictionary
 
+from pydantic_addons import frozendict
+
 from . import _msgpack as m
 from . import schema as s
 from ._mode import Mode, mode
@@ -885,16 +887,17 @@ def _decoder(t: s.Type) -> _Decode:
 
             return fixed
 
-        case s.Map(key_type, value_type):
+        case s.Map(key_type, value_type, frozen):
             decode_key, decode_value = _decoder(key_type), _decoder(value_type)
 
             def mapping(wire: Any, reader: _Reader) -> Any:
                 if type(wire) is not dict:
                     raise _Invalid
-                return {
+                made = {
                     decode_key(k, reader): decode_value(v, reader)
                     for k, v in wire.items()
                 }
+                return frozendict(made) if frozen else made
 
             return mapping
 

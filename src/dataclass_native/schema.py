@@ -13,6 +13,8 @@ from enum import Enum as PyEnum
 from hashlib import sha256
 from typing import Any
 
+from pydantic_addons import frozendict
+
 
 class SchemaError(TypeError):
     """A class cannot be described by the schema"""
@@ -182,10 +184,13 @@ class Set:
 
 @dataclass(frozen=True)
 class Map:
-    """Mapping[K, V], keyed by scalars or enums"""
+    """Mapping[K, V], or frozendict[K, V], keyed by scalars or enums"""
 
     key: "Type"
     value: "Type"
+    frozen: bool = field(default=False, repr=False)
+    """Whether it is a frozendict in Python, which is all it tells: not what is generated for it, nor how it is
+    written"""
 
 
 @dataclass(frozen=True)
@@ -536,8 +541,8 @@ def conforms(t: Type, value: Any, schema: "Schema | None" = None) -> bool:
             return type(value) is frozenset and all(
                 conforms(element, v, schema) for v in value
             )
-        case Map(key, val):
-            return isinstance(value, Mapping) and all(
+        case Map(key, val, frozen):
+            return isinstance(value, frozendict if frozen else Mapping) and all(
                 conforms(key, k, schema) and conforms(val, v, schema)
                 for k, v in value.items()
             )
