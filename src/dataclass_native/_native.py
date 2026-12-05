@@ -2,7 +2,7 @@
 
 import inspect
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from functools import wraps
 from types import FunctionType
@@ -43,7 +43,10 @@ def native(cls: Any = None, /, *, tag: str | None = None) -> Any:
     what is not yet defined, which is checked when the schema is built. The class's fields are stored in its native
     equivalent. If that is not available, strict
     mode (the default) raises when the class is instantiated, and mixed mode leaves it a plain dataclass. In pure mode
-    (DATACLASS_NATIVE_MODE=pure), the class is returned unchanged.
+    (DATACLASS_NATIVE_MODE=pure), the class is a plain dataclass too.
+
+    In every mode it is given the methods of pydantic-addons' HeldInArrow, unless it has them: by which its objects
+    are held as Arrow tables, as to_arrow and from_arrow hold them.
 
     :param tag: Names the type when serialised. Defaults to the module and qualified name: set it to keep the wire
         format when moving or renaming the class
@@ -57,11 +60,34 @@ def native(cls: Any = None, /, *, tag: str | None = None) -> Any:
             # So that pydantic writes it by this too, in a DiscriminatedUnion
             tagged(tag)(cls)
         _compare_arrays(cls, types)
+        # Of pydantic-addons' HeldInArrow, so that what holds objects in tables asks the class to hold its own
+        if "__arrow_tables__" not in vars(cls):
+            cls.__arrow_tables__ = classmethod(_arrow_tables)
+        if "__from_arrow_tables__" not in vars(cls):
+            cls.__from_arrow_tables__ = classmethod(_from_arrow_tables)
         if (mode := _fix_mode()) is not Mode.PURE:
             _install_binding(cls, required=mode is Mode.STRICT)
         return cls
 
     return decorate if cls is None else decorate(cls)
+
+
+def _arrow_tables(cls: type, objects: Sequence[Any]) -> tuple[Any, Mapping[str, Any]]:
+    """As HeldInArrow has it: the table of the objects, and by tag those of the classes which they may share"""
+    from ._arrow import to_arrow
+
+    tables = to_arrow(objects, cls)
+    return tables.root, tables.shared
+
+
+def _from_arrow_tables(
+    cls: type, root: Any, shared: Mapping[str, Any], given: Mapping[str, Sequence[Any]]
+) -> Sequence[Any]:
+    """As HeldInArrow has it: the objects which a table holds, given the tables of the classes which they share, and
+    the objects which have been made of rows of them"""
+    from ._arrow import ArrowTables, from_arrow
+
+    return from_arrow(cls, ArrowTables(root, dict(shared)), given)
 
 
 def native_function[F: Callable[..., Any]](module: str) -> Callable[[F], F]:

@@ -409,6 +409,9 @@ in [ARROW_FORMAT.md](ARROW_FORMAT.md). A class which holds itself, such as a tre
 shared table, by the tag of their class, as `from_arrow(Trade, tables, {"party.v1": parties})`: the trades then
 hold those objects, and the rows are not read again.
 
+A `@native` class has the methods of pydantic-addons' `HeldInArrow`, by which whatever holds objects in tables,
+as a store of them does, asks a class to hold its own: they are `to_arrow` and `from_arrow`, of that class.
+
 As with msgpack, objects stored natively are held and read by C++, and plain ones by Python, in the same layout.
 C++ of your own builds the tables with no Arrow library, as the structs of Arrow's C data interface, which any
 Arrow library imports without copying:
