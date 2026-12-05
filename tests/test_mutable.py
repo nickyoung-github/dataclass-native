@@ -23,6 +23,7 @@ from schemas.mutable import (
 )
 
 from dataclass_native import (
+    ArrowTables,
     DiscriminatedUnion,
     Mode,
     Shared,
@@ -375,6 +376,41 @@ def test_shared_however_many_are_within_one_another():
         with pytest.raises(ValueError, match="An object which holds itself"):
             writing([account])
     last.sponsor = None
+
+
+def test_arrow_given_what_has_been_read():
+    ann, bob = _customer(), _customer("bob")
+    accounts = (Account(ann, ann, (ann, bob), LONDON), Account(bob, either=bob))
+    tables = to_arrow(accounts)
+    customer, address = "schemas.mutable.Customer", "schemas.mutable.Address"
+    for reading in (from_arrow, read_arrow):
+        # Read as the objects of their own tables, and then given: they are those which the accounts hold
+        customers = reading(Customer, tables.shared[customer])
+        addresses = reading(Address, tables.shared[address])
+        result = reading(Account, tables, {customer: customers, address: addresses})
+        assert result == accounts
+        assert result[0].owner is customers[0] and result[0].joint is customers[0]
+        assert result[0].others[1] is customers[1] and result[1].owner is customers[1]
+        assert result[0].either is addresses[0] and result[1].either is customers[1]
+
+        # Their tables are not needed
+        root = ArrowTables(tables.root, {})
+        result = reading(Account, root, {customer: customers, address: addresses})
+        assert result == accounts and result[0].owner is customers[0]
+
+        # Those which are not given are read
+        result = reading(Account, tables, {customer: [None, customers[1]]})
+        assert result == accounts and result[0].owner is not customers[0]
+        assert result[0].owner is result[0].joint and result[1].owner is customers[1]
+        # Unless of no table
+        with pytest.raises(ValueError, match="Account.owner cannot be read"):
+            reading(Account, root, {customer: [None, customers[1]], address: addresses})
+
+    # Only what is of the class of its tag, which the class shares
+    with pytest.raises(TypeError, match="is not a Customer"):
+        from_arrow(Account, tables, {customer: [LONDON]})
+    with pytest.raises(ValueError, match="Account shares no objects of"):
+        from_arrow(Account, tables, {"schemas.mutable.Order": []})
 
 
 def test_pydantic_dataclass():

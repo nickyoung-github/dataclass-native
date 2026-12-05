@@ -192,6 +192,12 @@ def native_object(obj: Any) -> Any:
         return _adopt(obj)
 
 
+def share(handle: Any, obj: Any) -> Any:
+    """The native object of an instance, which whatever shares it natively then gives when read"""
+    _shared[handle] = obj
+    return handle
+
+
 def wrap(cls: type, handle: Any) -> Any:
     """An instance of a bound class, holding the given native object"""
     obj = object.__new__(cls)

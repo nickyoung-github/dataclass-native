@@ -11,7 +11,7 @@ import datetime as dt
 import decimal
 import struct
 import uuid
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import quote, unquote
@@ -83,27 +83,53 @@ def to_arrow(values: Iterable[Any], cls: type | None = None) -> ArrowTables:
     )
 
 
-def from_arrow(cls: type, tables: Any) -> tuple[Any, ...]:
+def from_arrow(
+    cls: type, tables: Any, shared: Mapping[str, Sequence[Any]] | None = None
+) -> tuple[Any, ...]:
     """
     The objects of a @native class which Arrow tables hold. Raises ValueError if they are not tables of that class.
 
     :param tables: As to_arrow gives. Or the pyarrow.Table of the objects alone, if their class shares none
+    :param shared: By the tag of a class they share, objects which have been made of rows of its table: each where
+        its row is, or None where that is to be read. One given is the object of its row, which is not read: so the
+        table of a class may be left out, if the object of each of its rows which is referred to is given
     """
+    given = _given(cls, shared or {})
     native = _native(cls)
     # A pydantic dataclass is made in Python, so that pydantic validates it
     if native is not None and not _wire_codec(cls).validated:
-        from ._runtime import wrap
+        from ._runtime import native_object, share, wrap
 
         pa = _pyarrow()
-        root, shared = tables if isinstance(tables, tuple) else (tables, {})
+        root, held = tables if isinstance(tables, tuple) else (tables, {})
         objects = native.__from_arrow__(
             *_exported(pa, root),
-            {tag: _exported(pa, table) for tag, table in shared.items()},
+            {tag: _exported(pa, table) for tag, table in held.items()},
+            # Natively, and so that what holds one natively gives the object which was given
+            {
+                tag: [
+                    None if obj is None else share(native_object(obj), obj)
+                    for obj in objects
+                ]
+                for tag, objects in given.items()
+            },
         )
         # None if it does not read them: then what follows does, or says why not
         if objects is not None:
             return tuple(wrap(cls, obj) for obj in objects)
-    return read(cls, tables)
+    return read(cls, tables, given)
+
+
+def _given(cls: type, shared: Mapping[str, Sequence[Any]]) -> dict[str, list[Any]]:
+    """The objects given of the rows of the classes which cls shares, by tag: checked to be of them"""
+    classes = {_codec(c).tag: c for c in _codec(cls).shared}
+    for tag, objects in shared.items():
+        if tag not in classes:
+            raise ValueError(f"{cls.__qualname__} shares no objects of {tag}")
+        for obj in objects:
+            if obj is not None and type(obj) is not classes[tag]:
+                raise TypeError(f"{obj!r} is not a {classes[tag].__qualname__}")
+    return {tag: list(objects) for tag, objects in shared.items()}
 
 
 def _native(cls: Any) -> Any:
@@ -182,11 +208,17 @@ def write(values: Iterable[Any], cls: type | None = None) -> ArrowTables:
     )
 
 
-def read(cls: type, tables: Any) -> tuple[Any, ...]:
+def read(
+    cls: type, tables: Any, shared: Mapping[str, Sequence[Any]] | None = None
+) -> tuple[Any, ...]:
     """As from_arrow, in Python alone"""
     codec = _codec(cls)
-    root, shared = tables if isinstance(tables, tuple) else (tables, {})
-    reader = _Reader({tag: table.to_pylist() for tag, table in shared.items()})
+    root, held = tables if isinstance(tables, tuple) else (tables, {})
+    reader = _Reader({tag: table.to_pylist() for tag, table in held.items()})
+    for tag, objects in _given(cls, shared or {}).items():
+        reader.objects.update(
+            ((tag, row), obj) for row, obj in enumerate(objects) if obj is not None
+        )
     objects = []
     for row in root.to_pylist():
         try:
@@ -670,12 +702,14 @@ def _object(t: s.Type) -> _Object:
 
         def shared(plain: Any, reader: _Reader) -> Any:
             codec = _codec(cls)
-            rows = reader.tables.get(codec.tag)
-            if type(plain) is not int or rows is None or not 0 <= plain < len(rows):
+            if type(plain) is not int:
                 raise _Invalid
             key = (codec.tag, plain)
             obj = reader.objects.get(key)
             if obj is None:
+                rows = reader.tables.get(codec.tag)
+                if rows is None or not 0 <= plain < len(rows):
+                    raise _Invalid
                 if reader.depth == _MAX_SHARED:
                     raise _Deep(key, lambda: shared(plain, reader))
                 reader.objects[key] = _READING

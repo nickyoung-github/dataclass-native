@@ -13,8 +13,8 @@ by pyo3: as dataclass_native.backends.bindings does for C++, by nanobind.
 from collections import defaultdict
 
 from .. import schema as s
-from .cpp import in_arrow, in_json
-from .rust import KEYWORDS, RUNTIME, _ModuleGenerator, identifier
+from .cpp import in_arrow, in_json, shared_structs
+from .rust import KEYWORDS, RUNTIME, _ModuleGenerator, _string, identifier
 from .rust import generate as generate_structs
 
 
@@ -71,7 +71,7 @@ def _package(schema: s.Schema, package: str, modules: list[s.Module]) -> str:
             "};\n"
             f"use {RUNTIME}::Mutable;\n"
             '#[cfg(feature = "arrow")]\n'
-            f"use {RUNTIME}::python::{{from_arrow, to_arrow}};\n"
+            f"use {RUNTIME}::python::{{erased_changing, erased_frozen, from_arrow, to_arrow, Erase}};\n"
             "use pyo3::exceptions::PyTypeError;\n"
             "use pyo3::prelude::*;\n"
             "use pyo3::types::{PyBytes, PyDict, PyModule};\n"
@@ -90,7 +90,15 @@ def _package(schema: s.Schema, package: str, modules: list[s.Module]) -> str:
             parts.append(_union(_plain(module.name, name), variants, members))
         for struct in module.structs:
             parts.append(
-                _struct(struct, in_json(schema, struct.ref), in_arrow(schema, struct))
+                _struct(
+                    struct,
+                    in_json(schema, struct.ref),
+                    in_arrow(schema, struct),
+                    [
+                        schema.struct(ref)
+                        for ref in shared_structs(schema, struct.ref, [], set())
+                    ],
+                )
             )
             added.append(_class(struct.module, struct.name))
             hashes.append((struct.name, s.schema_hash(struct)))
@@ -210,8 +218,16 @@ def _union(plain: str, variants: list[str], members: tuple[s.Type, ...]) -> str:
     )
 
 
-def _struct(struct: s.Struct, in_json: bool, in_arrow: bool) -> str:
+def _struct(
+    struct: s.Struct, in_json: bool, in_arrow: bool, shared: list[s.Struct]
+) -> str:
+    """shared: the structs which it may share, however deeply"""
     plain, name = _plain(struct.module, struct.name), _class(struct.module, struct.name)
+    # What makes of the object of each what whatever shares it holds, by its tag
+    erase = ", ".join(
+        f"({_string(held.tag)}, erased_{'changing' if held.mutable else 'frozen'}::<{_plain(held.module, held.name)}>)"
+        for held in shared
+    )
     if struct.mutable:
         held, trait, read, written = (
             f"Mutable<{plain}>",
@@ -298,8 +314,10 @@ def _struct(struct: s.Struct, in_json: bool, in_arrow: bool) -> str:
             "        schema: &Bound<'_, PyAny>,\n"
             "        array: &Bound<'_, PyAny>,\n"
             "        shared: &Bound<'_, PyDict>,\n"
+            "        given: &Bound<'_, PyDict>,\n"
             "    ) -> PyResult<Option<Vec<Self>>> {\n"
-            f"        let read: Option<Vec<{plain}>> = from_arrow(schema, array, shared)?;\n"
+            f"        let erase: &[(&str, Erase)] = &[{erase}];\n"
+            f"        let read: Option<Vec<{plain}>> = from_arrow(schema, array, shared, given, erase)?;\n"
             f"        Ok(read.map(|read| read.into_iter().map(|held| Self({held.partition('<')[0]}::new(held))).collect()))\n"
             "    }\n\n"
         )

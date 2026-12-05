@@ -405,6 +405,10 @@ This needs pyarrow: install `dataclass-native[arrow]`. Each field is a column, a
 fields is a row of its class's own table, which those fields refer to by row, as a foreign key does. The layout is
 in [ARROW_FORMAT.md](ARROW_FORMAT.md). A class which holds itself, such as a tree, cannot be written.
 
+`from_arrow(Trade, tables)` reads them back. It may be given objects which have already been made of the rows of a
+shared table, by the tag of their class, as `from_arrow(Trade, tables, {"party.v1": parties})`: the trades then
+hold those objects, and the rows are not read again.
+
 As with msgpack, objects stored natively are held and read by C++, and plain ones by Python, in the same layout.
 C++ of your own builds the tables with no Arrow library, as the structs of Arrow's C data interface, which any
 Arrow library imports without copying:
