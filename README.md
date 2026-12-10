@@ -310,7 +310,8 @@ The extensions are installed to their packages' directories, as a build backend 
 To use them in place instead, add `LIBRARY_DIRECTORY "${CMAKE_SOURCE_DIR}/src"`.
 
 A class is then bound to its struct when first instantiated. Nothing else changes: it is still the dataclass you
-wrote, to type checkers and to `dataclasses`.
+wrote, to type checkers and to `dataclasses`. A bound class also validates what it is given, as the last two lines
+below show: a value that does not fit the type of its field raises a `TypeError`.
 
 ```python
 party = Party("Acme")
@@ -483,24 +484,35 @@ This section shows what it costs to hold objects natively, and what is gained by
 five runs, on an Apple M1 with Python 3.14, with extensions built for release. `uv run python tests/performance.py`
 prints these tables, using the classes in [tests/schemas](tests/schemas).
 
-- `pure`: plain dataclasses, as Python has them.
-- C++ and Rust: classes bound to the structs of each language. The extension reads and sets the fields itself.
+- `pure`: plain dataclasses, as Python has them. Nothing is validated.
+- pydantic model: a pydantic `BaseModel` with the same fields, for comparison. It validates what it is made from,
+  and its `Customer` validates each field that is set (`validate_assignment=True`).
+- pydantic model, not validating: the same models made with `model_construct`, and set without
+  `validate_assignment`, which is pydantic's default.
+- C++ and Rust: classes bound to the structs of each language. The extension reads and sets the fields itself. A
+  bound class validates too. Each value is checked against the type of its field when an object is made and when a
+  field is set, and a `TypeError` is raised if it does not fit. Unlike pydantic, it checks values and does not
+  convert them: `Trade(id="1")` raises, where pydantic makes it `1`.
 
-| Nanoseconds to | `pure` | C++ | Rust |
-|---|---:|---:|---:|
-| Make `Money(1.5, Currency.EUR)` | 158 | 304 | 438 |
-| Make a `Trade`, of 19 fields | 1,115 | 2,451 | 2,955 |
-| Make a `Customer`, which is not frozen | 104 | 337 | 551 |
-| Read a float | 9 | 29 | 45 |
-| Read an enum | 18 | 25 | 40 |
-| Read a str | 9 | 39 | 55 |
-| Read a nested object | 17 | 161 | 171 |
-| Read a `Shared` object | 9 | 144 | 212 |
-| Read a tuple of 3 strs | 9 | 104 | 173 |
-| Read an array of 1,000 floats | 9 | 308 | 420 |
-| Set an int | 17 | 25 | 42 |
-| Set a str | 9 | 30 | 61 |
-| Set a nested object | 9 | 58 | 110 |
+| Nanoseconds to | `pure` | pydantic model | pydantic model, not validating | C++ | Rust |
+|---|---:|---:|---:|---:|---:|
+| Make `Money(1.5, Currency.EUR)` | 157 | 416 | 970 | 302 | 440 |
+| Make a `Trade`, of 19 fields | 1,113 | 2,526 | 23,160 | 2,714 | 3,234 |
+| Make a `Customer`, which is not frozen | 104 | 471 | 1,647 | 330 | 539 |
+| Make each of 100,000 `Money`s, kept in a list | 270 | 812 | 1,307 | 588 | 802 |
+| Make each of 100,000 `Trade`s, kept in a list | 1,477 | 3,286 | 23,201 | 3,095 | 3,694 |
+| Read a float | 9 | 28 | 26 | 29 | 43 |
+| Read an enum | 17 | 27 | 26 | 25 | 40 |
+| Read a str | 9 | 29 | 26 | 39 | 54 |
+| Read a nested object | 17 | 28 | 26 | 151 | 172 |
+| Read a `Shared` object | 9 | 27 | 27 | 81 | 81 |
+| Read a tuple of 3 strs | 9 | 27 | 26 | 104 | 152 |
+| Read an array of 1,000 floats | 9 | 27 | 26 | 307 | 428 |
+| Set an int | 17 | 533 | 134 | 25 | 41 |
+| Set a str | 9 | 522 | 136 | 31 | 60 |
+| Set a nested object | 9 | 549 | 136 | 58 | 108 |
+
+The two rows of 100,000 objects include the work of Python's garbage collector, which the other rows leave out.
 
 A bound object is slower to make and to read than a plain dataclass. Each field is converted to and from what the
 struct holds, where Python only keeps a reference. For a number, that makes a read about three times slower in C++
@@ -510,18 +522,31 @@ read. An array is not copied, whatever its size.
 A field that is given its default is not set when an object is made, because the struct already holds the default.
 So a class with many defaults, such as `Trade`, costs less to make than setting each of its fields would.
 
+Of the three, a plain dataclass is the fastest to make, read and set, because it validates nothing. The other two
+both validate, and compare like this:
+
+- Making an object costs about the same bound as it does for a pydantic model. A bound `Trade` takes 2.7
+  microseconds in C++ and 3.2 in Rust, and a pydantic one 2.5. A small object such as `Money` is quicker bound to
+  C++ than as a pydantic model
+- Setting a field is 5 to 20 times faster on a bound object than on a pydantic model that validates it. It is also
+  faster than on a pydantic model that does not
+- Reading a number or a string costs about the same in C++, and a little more in Rust. Reading a nested object, a
+  tuple or an array is slower on a bound object, because Python makes a new object for it each time
+- pydantic's `model_construct` is slower than its validating constructor, not faster. It is written in Python and
+  copies each default, where the validating constructor is written in Rust
+
 The gain is in what native code can then do with the structs, without Python. Serialising is an example. An `Order`
 here holds two customers, each with two addresses: 15 values in 7 objects. The Arrow rows are for tables of 10,000
 orders.
 
 | Microseconds, for each `Order`, to | `pure` | `pure`, with pydantic | C++ | Rust |
 |---|---:|---:|---:|---:|
-| Write msgpack | 8.8 | | 1.9 | 1.8 |
-| Read msgpack | 24.6 | | 2.6 | 2.7 |
-| Write JSON | 10.9 | 3.5 | 2.3 | 2.0 |
-| Read JSON | 13.6 | 3.6 | 3.2 | 2.7 |
-| Write Arrow | 11.3 | | 0.4 | 0.3 |
-| Read Arrow | 9.4 | | 0.7 | 0.8 |
+| Write msgpack | 9.0 | | 1.9 | 1.8 |
+| Read msgpack | 24.7 | | 2.7 | 2.8 |
+| Write JSON | 11.0 | 3.4 | 2.4 | 2.1 |
+| Read JSON | 13.8 | 3.6 | 3.3 | 2.8 |
+| Write Arrow | 11.4 | | 0.4 | 0.3 |
+| Read Arrow | 9.5 | | 0.7 | 0.8 |
 
 C++ and Rust write and read the structs themselves. Rust does so for Arrow only if its crate is built with the
 feature `arrow`. Without it, Python does the work, reading each field from the struct, which is slower than `pure`.
