@@ -17,11 +17,16 @@ from pathlib import Path
 TESTS = Path(__file__).parent
 BUILD = TESTS.parent / "build" / "tests"
 
+# How many objects are made and kept at once, where the time is that of each of many
+MANY = 100_000
+
 # What is timed, by what the README says of it
 OBJECTS = {
     "Make `Money(1.5, Currency.EUR)`": "Money(1.5, Currency.EUR)",
     "Make a `Trade`, of 19 fields": "Trade(1, Side.BUY, cash, party, money)",
     "Make a `Customer`, which is not frozen": "Customer('ann', address)",
+    f"Make each of {MANY:,} `Money`s, kept in a list": "[Money(1.5, Currency.EUR) for _ in range(MANY)]",
+    f"Make each of {MANY:,} `Trade`s, kept in a list": "[Trade(i, Side.BUY, cash, party, money) for i in range(MANY)]",
     "Read a float": "money.amount",
     "Read an enum": "money.currency",
     "Read a str": "party.name",
@@ -32,6 +37,14 @@ OBJECTS = {
     "Set an int": "customer.age = 31",
     "Set a str": "customer.name = 'amy'",
     "Set a nested object": "customer.address = address",
+}
+# The same of pydantic models, where it differs: a model is made from its fields by name
+OF_MODELS = {
+    "Money(1.5, Currency.EUR)": "Money(amount=1.5, currency=Currency.EUR)",
+    "Trade(1, Side.BUY, cash, party, money)": "Trade(id=1, side=Side.BUY, instrument=cash, counterparty=party, price=money)",
+    "Customer('ann', address)": "Customer(name='ann', address=address)",
+    "[Money(1.5, Currency.EUR) for _ in range(MANY)]": "[Money(amount=1.5, currency=Currency.EUR) for _ in range(MANY)]",
+    "[Trade(i, Side.BUY, cash, party, money) for i in range(MANY)]": "[Trade(id=i, side=Side.BUY, instrument=cash, counterparty=party, price=money) for i in range(MANY)]",
 }
 WRITTEN = {
     "msgpack": ("to_msgpack(order)", "from_msgpack(Order, packed)"),
@@ -68,6 +81,22 @@ packed, text, tables = to_msgpack(order), to_json(order), to_arrow(orders)
 """
 
 
+# What the statements are of, for pydantic models: which validate what they are made from and, if VALIDATING, what
+# their fields are set to. Otherwise they are made by model_construct, which validates nothing
+MODELS_SETUP = """
+import numpy as np
+from pydantic_models import Address, Cash, Currency, Curve, Customer, Money, Party, Side, Trade, ValidatingCustomer
+
+money, party = Money(amount=1.5, currency=Currency.EUR), Party(name="Acme", lei="LEI1", rating=3)
+cash, address = Cash(money=money), Address(city="London", lines=("1 High St",))
+customer = (ValidatingCustomer if VALIDATING else Customer)(name="ann", address=address)
+curve = Curve(name="c", points=np.zeros(1000))
+trade = Trade(id=1, side=Side.BUY, instrument=cash, counterparty=party, price=money)
+if not VALIDATING:
+    Money, Trade, Customer = Money.model_construct, Trade.model_construct, Customer.model_construct
+"""
+
+
 def _measure(root: str, how: str) -> dict[str, float]:
     """The seconds each takes, in this process: which has the mode it was started with"""
     # Before this directory, whose schemas have no extensions
@@ -76,24 +105,29 @@ def _measure(root: str, how: str) -> dict[str, float]:
         # As where pydantic is not installed, which else writes and reads the JSON of what is held in Python
         codec = import_module("dataclass_native._json")
         codec._by_pydantic = lambda tp: None  # pyright: ignore[reportAttributeAccessIssue]
-    if how == "descriptors":
-        # As an extension built before it had its own: so before any class is bound to it
-        for module in ("common", "trades", "mutable", "arrays"):
-            try:
-                extension = import_module(f"schemas._{module}_native")
-            except ImportError:
-                # Of Rust, which has one extension for them all
-                extension = getattr(import_module("schemas._native"), module)
-            delattr(extension, "__fields__")
-            delattr(extension, "__maker__")
-    names: dict = {"ORDERS": ORDERS}
-    exec(SETUP, names)  # noqa: S102
+    models = how.startswith("models")
+    names: dict = {
+        "ORDERS": ORDERS,
+        "MANY": MANY,
+        "VALIDATING": how == "models, validating",
+    }
+    exec(MODELS_SETUP if models else SETUP, names)  # noqa: S102
 
     def seconds(statement: str) -> float:
-        timer = timeit.Timer(statement, globals=names)
+        many = "range(MANY)" in statement
+        # Python collects garbage as the many are made, as it would in use: timeit otherwise has it not
+        timer = timeit.Timer(
+            statement, "import gc; gc.enable()" if many else "pass", globals=names
+        )
         number, _ = timer.autorange()
-        return min(timer.repeat(5, number)) / number
+        return min(timer.repeat(5, number)) / number / (MANY if many else 1)
 
+    if models:
+        # By the statements of the dataclasses, which the tables are printed by
+        return {
+            statement: seconds(OF_MODELS.get(statement, statement))
+            for statement in OBJECTS.values()
+        }
     statements = [*OBJECTS.values(), *(s for pair in WRITTEN.values() for s in pair)]
     return {statement: seconds(statement) for statement in statements}
 
@@ -137,10 +171,10 @@ def main():
     configurations = {
         "`pure`": (Mode.PURE, TESTS, "alone"),
         "`pure`, with pydantic": (Mode.PURE, TESTS, ""),
+        "pydantic model": (Mode.PURE, TESTS, "models, validating"),
+        "pydantic model, not validating": (Mode.PURE, TESTS, "models"),
         "C++": (Mode.STRICT, BUILD / "src", ""),
         "Rust": (Mode.STRICT, rust, ""),
-        "C++, Python's descriptors": (Mode.STRICT, BUILD / "src", "descriptors"),
-        "Rust, Python's descriptors": (Mode.STRICT, rust, "descriptors"),
     }
     times = {}
     for name, (mode, root, how) in configurations.items():
@@ -153,15 +187,15 @@ def main():
         )
         times[name] = json.loads(result.stdout)
 
-    # Which pydantic has no part in
-    objects = {name: of for name, of in times.items() if "pydantic" not in name}
+    # Which pydantic has no part in, but for its own models
+    objects = {name: of for name, of in times.items() if "with pydantic" not in name}
     print("| Nanoseconds to | " + " | ".join(objects) + " |")
     print("|---|" + "---:|" * len(objects))
     for label, statement in OBJECTS.items():
         print(_row(label, [of[statement] for of in objects.values()], 1e-9, 0))
 
-    # Which the descriptors have no part in
-    written = {name: of for name, of in times.items() if "descriptors" not in name}
+    # Which are of the dataclasses alone
+    written = {name: of for name, of in times.items() if "model" not in name}
     print("\n| Microseconds, for each `Order`, to | " + " | ".join(written) + " |")
     print("|---|" + "---:|" * len(written))
     for name, (write, read) in WRITTEN.items():
